@@ -960,7 +960,7 @@ def get_default_target_date():
         c.execute("SELECT MAX(next_review) FROM tasks WHERE is_review = 0")
         max_new = c.fetchone()[0]
         if max_new:
-            default_date = datetime.strptime(max_new, '%Y-%m-%d').date()
+            default_date = datetime.strptime(str(max_new)[:10], '%Y-%m-%d').date()
     conn.close()
     
     today = datetime.now().date()
@@ -2856,7 +2856,7 @@ with tab4:
         retention_tasks = len(df[(df['is_review'] == 1) & (df['interval'] >= 15)])
         retention_rate = (retention_tasks / reviewed_tasks * 100) if reviewed_tasks > 0 else 0
         
-        debt_df = df[df['next_review'] < today_str].copy()
+        debt_df = df[df['next_review'].astype(str).str[:10] < today_str].copy()
         
         total_debt_tasks = len(debt_df)
         total_debt_days = 0
@@ -3214,6 +3214,7 @@ with tab5:
             edit_df = all_data[['id', 'subject', 'topic', 'importance', 'memo', 'next_review']].copy()
             edit_df['importance'] = edit_df['importance'].fillna('B').replace('', 'B')
             edit_df['memo'] = edit_df['memo'].fillna('')
+            edit_df['next_review'] = edit_df['next_review'].astype(str).str[:10]
             edited_bulk = st.data_editor(
                 edit_df,
                 hide_index=True,

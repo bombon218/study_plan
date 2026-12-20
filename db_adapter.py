@@ -28,7 +28,11 @@ def get_secret(key: str, default: str = "") -> str:
 
 
 def get_database_url() -> str:
-    return get_secret("DATABASE_URL", "")
+    for key in ("DATABASE_URL", "SUPABASE_DB_URL", "POSTGRES_URL", "DB_URL"):
+        val = get_secret(key, "")
+        if val:
+            return val
+    return ""
 
 
 def is_postgres() -> bool:
@@ -182,7 +186,7 @@ class _PgConnectionWrapper:
 
 def _open_pg_connection(dsn: str) -> _PgConnectionWrapper:
     # Ensure sslmode=require for Supabase/cloud PostgreSQL if not already specified
-    conn_dsn = dsn
+    conn_dsn = dsn.strip().rstrip("?&")
     if "sslmode=" not in conn_dsn.lower() and "localhost" not in conn_dsn.lower() and "127.0.0.1" not in conn_dsn:
         sep = "&" if "?" in conn_dsn else "?"
         conn_dsn = f"{conn_dsn}{sep}sslmode=require"
@@ -191,7 +195,7 @@ def _open_pg_connection(dsn: str) -> _PgConnectionWrapper:
     try:
         import psycopg  # type: ignore
 
-        raw = psycopg.connect(conn_dsn, connect_timeout=15)
+        raw = psycopg.connect(conn_dsn, connect_timeout=15, prepare_threshold=None)
         return _PgConnectionWrapper(raw)
     except ImportError:
         pass
