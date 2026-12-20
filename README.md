@@ -1,1 +1,1 @@
-# study_plan
+# study_os
