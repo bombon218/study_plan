@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import plotly.express as px
 from streamlit_calendar import calendar
+import hashlib
 import hmac
 import html
 import io
@@ -1477,20 +1478,136 @@ st.set_page_config(
 )
 inject_mobile_responsive_css()
 
+_AUTH_STORAGE_JS = """
+const handledOpMap = new WeakMap();
+const STORAGE_KEY = "study_plan_auth_v1";
+
+export default function (component) {
+  const { data, parentElement, setTriggerValue } = component;
+  if (!data || !data.op_id) return;
+
+  const opId = String(data.op_id);
+  if (handledOpMap.get(parentElement) === opId) return;
+  handledOpMap.set(parentElement, opId);
+
+  const action = data.action || "read";
+
+  if (action === "save") {
+    try {
+      if (data.token) {
+        window.localStorage.setItem(STORAGE_KEY, String(data.token));
+      }
+    } catch (_) {}
+    setTriggerValue("result", { mode: "saved", op_id: opId });
+    return;
+  }
+
+  if (action === "clear") {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch (_) {}
+    setTriggerValue("result", { mode: "cleared", op_id: opId });
+    return;
+  }
+
+  if (action === "read") {
+    let saved = "";
+    try {
+      saved = window.localStorage.getItem(STORAGE_KEY) || "";
+    } catch (_) {}
+    if (saved) {
+      setTriggerValue("result", { mode: "loaded", token: saved, op_id: opId });
+    }
+  }
+}
+"""
+
+def _register_auth_storage_component():
+    return st.components.v2.component(
+        "study_auth_storage_bridge",
+        html='<div style="display:none"></div>',
+        css=":host { display: none !important; }",
+        js=_AUTH_STORAGE_JS,
+    )
+
+_AUTH_STORAGE_COMPONENT = _register_auth_storage_component()
+
+def _render_auth_storage_bridge(*, action: str, token: str = "", op_id: str = ""):
+    global _AUTH_STORAGE_COMPONENT
+    payload = {"action": action, "token": token, "op_id": op_id}
+    try:
+        res = _AUTH_STORAGE_COMPONENT(
+            key="study_auth_storage_widget",
+            data=payload,
+            on_result_change=lambda: None,
+        )
+    except Exception:
+        _AUTH_STORAGE_COMPONENT = _register_auth_storage_component()
+        res = _AUTH_STORAGE_COMPONENT(
+            key="study_auth_storage_widget",
+            data=payload,
+            on_result_change=lambda: None,
+        )
+    return getattr(res, "result", None)
+
+def _derive_auth_remember_token(expected_passcode: str) -> str:
+    return hmac.new(
+        expected_passcode.encode("utf-8"),
+        b"study_plan_remember_token_v1",
+        hashlib.sha256,
+    ).hexdigest()
+
 def enforce_passcode_gate():
     expected = db.get_secret("APP_PASSCODE", "")
     if not expected:
         return
+    expected_token = _derive_auth_remember_token(expected)
+
     if st.session_state.get("app_passcode_ok"):
+        if st.session_state.get("auth_storage_pending_op") == "save":
+            op_id = st.session_state.get("auth_storage_op_id", "save_1")
+            res = _render_auth_storage_bridge(action="save", token=expected_token, op_id=op_id)
+            if isinstance(res, dict) and res.get("mode") == "saved" and res.get("op_id") == op_id:
+                st.session_state["auth_storage_pending_op"] = None
         return
+
+    pending_op = st.session_state.get("auth_storage_pending_op")
+    if pending_op == "clear":
+        op_id = st.session_state.get("auth_storage_op_id", "clear_1")
+        res = _render_auth_storage_bridge(action="clear", token="", op_id=op_id)
+        if isinstance(res, dict) and res.get("mode") == "cleared" and res.get("op_id") == op_id:
+            st.session_state["auth_storage_pending_op"] = "idle"
+    elif pending_op is None:
+        op_id = st.session_state.setdefault("auth_storage_read_id", "read_1")
+        res = _render_auth_storage_bridge(action="read", token="", op_id=op_id)
+        if isinstance(res, dict) and res.get("mode") == "loaded" and res.get("op_id") == op_id:
+            saved_tok = str(res.get("token") or "")
+            if saved_tok and hmac.compare_digest(saved_tok, expected_token):
+                st.session_state["app_passcode_ok"] = True
+                st.session_state["auth_storage_pending_op"] = None
+                st.rerun()
+            else:
+                st.session_state["auth_storage_pending_op"] = "clear"
+                st.session_state["auth_storage_op_id"] = f"clear_invalid_{op_id}"
+                st.rerun()
 
     st.markdown("## 🔒 復習管理システム ログイン")
     st.caption("クラウド公開モードです。設定したパスコード（合言葉）を入力してください。")
     with st.form("app_passcode_form", clear_on_submit=False):
         entered = st.text_input("パスコード", type="password", placeholder="合言葉を入力...")
-        if st.form_submit_button("ログイン", type="primary"):
+        remember_me = st.checkbox(
+            "このブラウザにログイン状態を記憶する（次回から入力不要）",
+            value=True,
+            key="auth_remember_me",
+        )
+        if st.form_submit_button("ログイン", type="primary", width="stretch"):
             if hmac.compare_digest(entered.strip(), expected):
                 st.session_state["app_passcode_ok"] = True
+                if remember_me:
+                    st.session_state["auth_storage_pending_op"] = "save"
+                    st.session_state["auth_storage_op_id"] = f"save_{int(datetime.now().timestamp() * 1000)}"
+                else:
+                    st.session_state["auth_storage_pending_op"] = None
                 st.rerun()
             else:
                 st.error("パスコードが正しくありません。")
@@ -1548,6 +1665,8 @@ with st.sidebar:
         if db.get_secret("APP_PASSCODE", ""):
             if st.button("🔓 ログアウト", key="sb_logout_btn"):
                 st.session_state["app_passcode_ok"] = False
+                st.session_state["auth_storage_pending_op"] = "clear"
+                st.session_state["auth_storage_op_id"] = f"clear_{int(datetime.now().timestamp() * 1000)}"
                 st.rerun()
     st.header("🎯 本番までのカウントダウン")
     if exam_date:
