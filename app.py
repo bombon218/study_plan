@@ -985,6 +985,111 @@ def get_default_weights():
     conn.close()
     return weights
 
+def compact_columns(spec, *, gap="small", vertical_alignment="top"):
+    """Keep compact column rows side-by-side even on narrow mobile viewports when supported."""
+    try:
+        return st.columns(spec, gap=gap, vertical_alignment=vertical_alignment, wrap=False)
+    except TypeError:
+        return st.columns(spec, gap=gap, vertical_alignment=vertical_alignment)
+
+def render_weekday_weights(default_weights, key_prefix):
+    """Render Mon-Sun weight inputs in a mobile-friendly 4+3 compact grid."""
+    dw = list(default_weights) if len(default_weights) == 7 else [1, 1, 1, 1, 1, 3, 3]
+    r1 = compact_columns(4, gap="small")
+    w_mon = r1[0].number_input("月", min_value=0, value=dw[0], key=f"{key_prefix}_mon")
+    w_tue = r1[1].number_input("火", min_value=0, value=dw[1], key=f"{key_prefix}_tue")
+    w_wed = r1[2].number_input("水", min_value=0, value=dw[2], key=f"{key_prefix}_wed")
+    w_thu = r1[3].number_input("木", min_value=0, value=dw[3], key=f"{key_prefix}_thu")
+    r2 = compact_columns(3, gap="small")
+    w_fri = r2[0].number_input("金", min_value=0, value=dw[4], key=f"{key_prefix}_fri")
+    w_sat = r2[1].number_input("土", min_value=0, value=dw[5], key=f"{key_prefix}_sat")
+    w_sun = r2[2].number_input("日", min_value=0, value=dw[6], key=f"{key_prefix}_sun")
+    return [w_mon, w_tue, w_wed, w_thu, w_fri, w_sat, w_sun]
+
+def inject_mobile_responsive_css():
+    """Apply mobile-first responsive tweaks for smartphone screens (<= 768px)."""
+    st.html(
+        """
+        <style>
+        /* Horizontal scrollable tab bar with clean tap targets */
+        [data-baseweb="tab-list"] {
+            gap: 0.25rem;
+            overflow-x: auto;
+            overflow-y: hidden;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: none;
+        }
+        [data-baseweb="tab-list"]::-webkit-scrollbar {
+            display: none;
+        }
+        [data-baseweb="tab-list"] button[role="tab"] {
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
+        @media (max-width: 768px) {
+            .main .block-container,
+            [data-testid="stMainBlockContainer"] {
+                padding-top: 2.6rem !important;
+                padding-left: 0.75rem !important;
+                padding-right: 0.75rem !important;
+                padding-bottom: 2.5rem !important;
+            }
+            h1 {
+                font-size: 1.45rem !important;
+                line-height: 1.25 !important;
+                margin-bottom: 0.25rem !important;
+            }
+            h2 {
+                font-size: 1.2rem !important;
+                line-height: 1.3 !important;
+            }
+            h3 {
+                font-size: 1.02rem !important;
+                line-height: 1.35 !important;
+            }
+            [data-baseweb="tab-list"] button[role="tab"] {
+                padding: 0.45rem 0.65rem !important;
+                font-size: 0.85rem !important;
+                min-height: 40px !important;
+            }
+            [data-testid="stButton"] button,
+            [data-testid="stFormSubmitButton"] button,
+            [data-testid="stDownloadButton"] button {
+                min-height: 42px !important;
+                padding: 0.35rem 0.6rem !important;
+                font-size: 0.9rem !important;
+            }
+            /* Prevent iOS Safari auto-zoom on form inputs */
+            input, textarea, select {
+                font-size: 16px !important;
+            }
+            [data-testid="stMetric"] {
+                padding: 0.2rem 0.15rem !important;
+            }
+            [data-testid="stMetricLabel"] p {
+                font-size: 0.75rem !important;
+            }
+            [data-testid="stMetricValue"] {
+                font-size: 1.35rem !important;
+                line-height: 1.2 !important;
+            }
+            [data-testid="stMetricDelta"] {
+                font-size: 0.72rem !important;
+            }
+            [data-testid="stVerticalBlockBorderWrapper"] {
+                padding: 0.6rem !important;
+            }
+            [data-testid="stDialog"] [role="dialog"] {
+                width: calc(100vw - 1rem) !important;
+                max-width: calc(100vw - 1rem) !important;
+                margin: 0.5rem auto !important;
+            }
+        }
+        </style>
+        """
+    )
+
 def render_reschedule_alert(key_prefix):
     """遅延状況に応じたアラートと、目標日＆ウェイト選択可能なリスケジュールUI"""
     if 'reschedule_success' in st.session_state and st.session_state.reschedule_success:
@@ -1005,67 +1110,45 @@ def render_reschedule_alert(key_prefix):
         delayed_df['next_review'] = pd.to_datetime(delayed_df['next_review']).dt.date
         max_delay_days = (today - delayed_df['next_review'].min()).days
         delayed_count = len(delayed_df)
-        
-        st.write("▼ 新規タスクの再配分設定")
-        c_date, c_weights = st.columns([1, 2])
-        with c_date:
-            new_target = st.date_input("次の目標日", value=default_target, key=f"resch_date_{key_prefix}")
-        with c_weights:
-            st.write("曜日ウェイト")
-            wc = st.columns(7)
-            w_mon = wc[0].number_input("月", min_value=0, value=dw[0], key=f"rw_mon_{key_prefix}")
-            w_tue = wc[1].number_input("火", min_value=0, value=dw[1], key=f"rw_tue_{key_prefix}")
-            w_wed = wc[2].number_input("水", min_value=0, value=dw[2], key=f"rw_wed_{key_prefix}")
-            w_thu = wc[3].number_input("木", min_value=0, value=dw[3], key=f"rw_thu_{key_prefix}")
-            w_fri = wc[4].number_input("金", min_value=0, value=dw[4], key=f"rw_fri_{key_prefix}")
-            w_sat = wc[5].number_input("土", min_value=0, value=dw[5], key=f"rw_sat_{key_prefix}")
-            w_sun = wc[6].number_input("日", min_value=0, value=dw[6], key=f"rw_sun_{key_prefix}")
-            new_weights = [w_mon, w_tue, w_wed, w_thu, w_fri, w_sat, w_sun]
 
-        if max_delay_days <= 2:
-            st.info(f"💡 {delayed_count}件のタスクが1〜2日遅れています。")
-            if st.button("🔄 スケジュールを自動微調整する", key=f"resch_mild_{key_prefix}"):
+        with st.container(border=True):
+            if max_delay_days <= 2:
+                st.info(f"💡 {delayed_count}件のタスクが1〜2日遅れています。")
+                btn_label = "🔄 スケジュールを自動微調整する"
+                btn_key = f"resch_mild_{key_prefix}"
+                btn_type = "secondary"
+            elif 3 <= max_delay_days <= 6:
+                st.warning(f"⚠️ {max_delay_days}日の遅れが発生しています（計 {delayed_count}件）。計画を再計算して無理のないペースに戻すのがおすすめです。")
+                btn_label = "🔄 計画をスマートに再計算する"
+                btn_key = f"resch_mod_{key_prefix}"
+                btn_type = "secondary"
+            else:
+                st.error(f"🚨 {max_delay_days}日以上の大幅な遅れがあります（計 {delayed_count}件）。残り {new_tasks_count}件の新規タスクを再配分して立て直しましょう。")
+                btn_label = "🔥 ペースを再設定して計画を立て直す"
+                btn_key = f"resch_sev_{key_prefix}"
+                btn_type = "primary"
+
+            with st.expander(f"⚙️ 再配分の設定（目標日: {default_target.strftime('%Y/%m/%d')}・曜日ウェイト）", expanded=False):
+                new_target = st.date_input("次の目標日", value=default_target, key=f"resch_date_{key_prefix}")
+                st.caption("曜日ウェイト（月〜日）")
+                new_weights = render_weekday_weights(dw, f"rw_{key_prefix}")
+
+            if st.button(btn_label, type=btn_type, key=btn_key, width="stretch"):
                 smart_reschedule(new_target, new_weights)
                 st.session_state.reschedule_success = True
                 st.rerun()
-        elif 3 <= max_delay_days <= 6:
-            st.warning(f"⚠️ {max_delay_days}日の遅れが発生しています（計 {delayed_count}件）。\n予定が詰まってきているため、計画全体を再計算して無理のないペースに戻すことをおすすめします。")
-            if st.button("🔄 計画をスマートに再計算する", key=f"resch_mod_{key_prefix}"):
-                smart_reschedule(new_target, new_weights)
-                st.session_state.reschedule_success = True
-                st.rerun()
-        else:
-            st.error(f"🚨 {max_delay_days}日以上の大幅な遅れがあります（計 {delayed_count}件）。")
-            st.write(f"このままでは目標に間に合わない可能性があります。復習を最優先に処理し、残り {new_tasks_count} 件の新規タスクを期限まで再配分して立て直しましょう。")
-            if st.button("🔥 ペースを再設定して計画を立て直す", type="primary", key=f"resch_sev_{key_prefix}"):
-                smart_reschedule(new_target, new_weights)
-                st.session_state.reschedule_success = True
-                st.rerun()
-        st.divider()
     else:
         if new_tasks_count > 0:
             with st.expander("🔄 計画の再配分 (リスケジュール)"):
                 st.write(f"残りの未学習タスク ({new_tasks_count}件) を、指定した目標日と曜日ウェイトで再配置します。")
-                c_date_ok, c_weights_ok = st.columns([1, 2])
-                with c_date_ok:
-                    new_target = st.date_input("完了目標日", value=default_target, key=f"resch_ok_date_{key_prefix}")
-                with c_weights_ok:
-                    st.write("曜日ウェイト")
-                    wc_ok = st.columns(7)
-                    w_mon = wc_ok[0].number_input("月", min_value=0, value=dw[0], key=f"rw_ok_mon_{key_prefix}")
-                    w_tue = wc_ok[1].number_input("火", min_value=0, value=dw[1], key=f"rw_ok_tue_{key_prefix}")
-                    w_wed = wc_ok[2].number_input("水", min_value=0, value=dw[2], key=f"rw_ok_wed_{key_prefix}")
-                    w_thu = wc_ok[3].number_input("木", min_value=0, value=dw[3], key=f"rw_ok_thu_{key_prefix}")
-                    w_fri = wc_ok[4].number_input("金", min_value=0, value=dw[4], key=f"rw_ok_fri_{key_prefix}")
-                    w_sat = wc_ok[5].number_input("土", min_value=0, value=dw[5], key=f"rw_ok_sat_{key_prefix}")
-                    w_sun = wc_ok[6].number_input("日", min_value=0, value=dw[6], key=f"rw_ok_sun_{key_prefix}")
-                    new_weights = [w_mon, w_tue, w_wed, w_thu, w_fri, w_sat, w_sun]
+                new_target = st.date_input("完了目標日", value=default_target, key=f"resch_ok_date_{key_prefix}")
+                st.caption("曜日ウェイト（月〜日）")
+                new_weights = render_weekday_weights(dw, f"rw_ok_{key_prefix}")
 
-                if st.button("計画を再計算する", key=f"resch_ok_{key_prefix}"):
+                if st.button("計画を再計算する", key=f"resch_ok_{key_prefix}", width="stretch"):
                     smart_reschedule(new_target, new_weights)
                     st.session_state.reschedule_success = True
                     st.rerun()
-        st.divider()
 
 def import_excel_schedule(df, start_date, target_date, day_weights):
     conn = db.get_connection(DB_PATH)
@@ -1194,17 +1277,18 @@ def task_detail_dialog(props):
         placeholder="例: 減損の兆候判定で2ステップ目を忘れた",
         key=f"dlg_rev_memo_{task_id}",
     )
-    c1, c2, c3, c4 = st.columns(4)
-    if c1.button("Again", key=f"dlg_again_{task_id}", width="stretch"):
+    r1_c1, r1_c2 = compact_columns(2, gap="small")
+    if r1_c1.button("😣 Again", key=f"dlg_again_{task_id}", width="stretch"):
         update_task(task_id, 'Again', props['interval'], props['ease_factor'], reviewed_date, memo=rev_memo)
         st.rerun()
-    if c2.button("Hard", key=f"dlg_hard_{task_id}", width="stretch"):
+    if r1_c2.button("😐 Hard", key=f"dlg_hard_{task_id}", width="stretch"):
         update_task(task_id, 'Hard', props['interval'], props['ease_factor'], reviewed_date, memo=rev_memo)
         st.rerun()
-    if c3.button("Good", key=f"dlg_good_{task_id}", width="stretch"):
+    r2_c1, r2_c2 = compact_columns(2, gap="small")
+    if r2_c1.button("😊 Good", type="primary", key=f"dlg_good_{task_id}", width="stretch"):
         update_task(task_id, 'Good', props['interval'], props['ease_factor'], reviewed_date, memo=rev_memo)
         st.rerun()
-    if c4.button("Easy", key=f"dlg_easy_{task_id}", width="stretch"):
+    if r2_c2.button("🤩 Easy", key=f"dlg_easy_{task_id}", width="stretch"):
         update_task(task_id, 'Easy', props['interval'], props['ease_factor'], reviewed_date, memo=rev_memo)
         st.rerun()
 
@@ -1233,7 +1317,7 @@ def task_detail_dialog(props):
     current_date_obj = datetime.strptime(props["start_date"], '%Y-%m-%d').date()
     new_date = st.date_input("予定日の変更", value=current_date_obj, key=f"dlg_date_{task_id}")
 
-    c5, c6 = st.columns([2, 1])
+    c5, c6 = compact_columns([2, 1], gap="small")
     with c5:
         if st.button("変更を保存", type="primary", key=f"dlg_update_{task_id}", width="stretch"):
             if new_topic.strip():
@@ -1242,7 +1326,7 @@ def task_detail_dialog(props):
             else:
                 st.error("タスク名を入力してください。")
     with c6:
-        if st.button("タスク削除", key=f"dlg_delete_{task_id}", width="stretch"):
+        if st.button("削除", key=f"dlg_delete_{task_id}", width="stretch"):
             delete_task(task_id)
             st.rerun()
 
@@ -1258,18 +1342,24 @@ def history_detail_dialog(props):
     current_date_obj = datetime.strptime(props["reviewed_date"], '%Y-%m-%d').date()
     new_rev_date = st.date_input("実績日の変更", value=current_date_obj, key=f"hist_date_{history_id}")
     
-    c1, c2 = st.columns([2, 1])
+    c1, c2 = compact_columns([2, 1], gap="small")
     with c1:
-        if st.button("日付を更新", type="primary", key=f"hist_upd_{history_id}", use_container_width=True):
+        if st.button("日付を更新", type="primary", key=f"hist_upd_{history_id}", width="stretch"):
             update_history_date(history_id, new_rev_date.strftime('%Y-%m-%d'))
             st.rerun()
     with c2:
-        if st.button("この履歴を削除", key=f"hist_del_{history_id}", use_container_width=True):
+        if st.button("削除", key=f"hist_del_{history_id}", width="stretch"):
             delete_history(history_id)
             st.rerun()
 
 # --- UI構築 (Streamlit) ---
-st.set_page_config(page_title="復習管理システム", layout="wide")
+st.set_page_config(
+    page_title="復習管理システム",
+    page_icon="📚",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+inject_mobile_responsive_css()
 
 def enforce_passcode_gate():
     expected = db.get_secret("APP_PASSCODE", "")
@@ -1553,6 +1643,19 @@ with st.sidebar:
 
 st.title("📚 忘却曲線 学習マネージャー")
 
+# サイドバーを閉じていてもスマホから試験日と設定場所が一目で分かるミニバー
+_mini_parts = []
+if exam_date:
+    _d_left = (exam_date - datetime.now().date()).days
+    if _d_left > 0:
+        _mini_parts.append(f"🎯 試験まで残り **{_d_left}日**（{exam_date.strftime('%m/%d')}）")
+    elif _d_left == 0:
+        _mini_parts.append("🔥 **本日は試験本番！**")
+if exam_cap_enabled_cur:
+    _mini_parts.append("🛡️ キャップON")
+_mini_parts.append("⚙️ 設定・科目管理は左上の `>` から")
+st.caption(" ｜ ".join(_mini_parts))
+
 if st.session_state.overload_leveled_msg:
     st.success(st.session_state.overload_leveled_msg)
     st.session_state.overload_leveled_msg = None
@@ -1564,14 +1667,14 @@ if pending_ronsho_entries:
 tab_today, tab_voice, tab1, tab2, tab_ronsho, tab3, tab4, tab_notes, tab5 = st.tabs(
     [
         "✅ 今日の復習",
-        "🎙️ 音声で記録",
+        "🎙️ 音声記録",
         "📅 カレンダー",
-        "📝 タスク追加・逆算",
+        "📝 タスク追加",
         "🔗 ronsho連携",
-        "📂 Excel取り込み",
+        "📂 Excel取込",
         "📊 ダッシュボード",
         "📓 弱点ノート",
-        "🗄️ 履歴とデータ管理",
+        "🗄️ 履歴・管理",
     ],
     on_change="rerun",
     key="main_tabs",
@@ -1604,15 +1707,15 @@ with tab_today:
     delayed_cnt = sum(1 for t in due_all if str(t["next_review"])[:10] < today_focus_iso)
     today_only_cnt = len(due_all) - delayed_cnt
 
-    pm1, pm2, pm3 = st.columns(3)
+    pm1, pm2, pm3 = compact_columns(3, gap="small")
     with pm1:
-        st.metric("🎉 本日消化済み", f"{done_today_count} 件")
+        st.metric("🎉 消化済", f"{done_today_count} 件")
     with pm2:
-        st.metric("📌 今日の残り", f"{len(due_all)} 件", f"うち遅延 {delayed_cnt} 件" if delayed_cnt else "遅延なし", delta_color="inverse" if delayed_cnt else "off")
+        st.metric("📌 残り", f"{len(due_all)} 件", f"遅延 {delayed_cnt}件" if delayed_cnt else "遅延なし", delta_color="inverse" if delayed_cnt else "off")
     with pm3:
         total_today_scope = done_today_count + len(due_all)
         pct = (done_today_count / total_today_scope * 100) if total_today_scope > 0 else 100.0
-        st.metric("🔥 今日の達成率", f"{pct:.0f}%")
+        st.metric("🔥 達成率", f"{pct:.0f}%")
 
     if total_today_scope > 0:
         st.progress(min(1.0, done_today_count / total_today_scope))
@@ -1621,33 +1724,38 @@ with tab_today:
         st.success("🎉 今日までに予定されているタスクはすべて完了しました！素晴らしいペースです！")
     else:
         due_subjects = list(dict.fromkeys(str(t["subject"]) for t in due_all))
-        f_col1, f_col2, f_col3 = st.columns([2, 3, 2])
-        with f_col1:
-            sel_subj_filter = st.selectbox(
-                "科目で絞り込み",
-                ["すべての科目"] + due_subjects,
-                key="today_subj_filter",
-            )
-        with f_col2:
+        _cur_subj = st.session_state.get("today_subj_filter", "すべての科目")
+        _cur_stat = st.session_state.get("today_status_filter", "すべて") or "すべて"
+        _cur_imp = st.session_state.get("today_imp_filter", "すべて") or "すべて"
+        _active_filters = [x for x in [_cur_subj if _cur_subj != "すべての科目" else "", _cur_stat if _cur_stat != "すべて" else "", _cur_imp if _cur_imp != "すべて" else ""] if x]
+        _filter_label = f"🔍 絞り込み・並び替え（適用中: {' / '.join(_active_filters)}）" if _active_filters else "🔍 絞り込み・並び替え（すべて表示中）"
+
+        with st.expander(_filter_label, expanded=False):
+            f_col1, f_col2 = st.columns(2)
+            with f_col1:
+                sel_subj_filter = st.selectbox(
+                    "科目で絞り込み",
+                    ["すべての科目"] + due_subjects,
+                    key="today_subj_filter",
+                )
+            with f_col2:
+                sort_mode = st.selectbox(
+                    "並び順",
+                    ["優先順（重要度・遅延・苦手）", "遅延・苦手順", "科目順", "予定日順"],
+                    key="today_sort_mode",
+                )
             status_filter = st.segmented_control(
                 "表示対象",
                 ["すべて", "🔴 遅延のみ", "🟢 今日のみ", "🔄 復習", "🆕 新規"],
                 default="すべて",
                 key="today_status_filter",
             )
-        with f_col3:
-            sort_mode = st.selectbox(
-                "並び順",
-                ["優先順（重要度・遅延・苦手）", "遅延・苦手順", "科目順", "予定日順"],
-                key="today_sort_mode",
+            imp_filter = st.segmented_control(
+                "重要度で絞り込み（直前期はAのみ集中もOK）",
+                ["すべて", "🔴 Aのみ", "🟡 A・B", "⚪ Cのみ", "🩸 沼タスクのみ"],
+                default="すべて",
+                key="today_imp_filter",
             )
-
-        imp_filter = st.segmented_control(
-            "重要度で絞り込み（直前期はAのみ集中もOK）",
-            ["すべて", "🔴 Aのみ", "🟡 A・B", "⚪ Cのみ", "🩸 沼タスクのみ"],
-            default="すべて",
-            key="today_imp_filter",
-        )
 
         filtered_due = []
         for t in due_all:
@@ -1703,14 +1811,11 @@ with tab_today:
                 leech_info = leech_map.get(tid)
 
                 with st.container(border=True):
-                    hd_l, hd_r = st.columns([3, 2])
-                    with hd_l:
-                        st.markdown(f"{imp_badge} **[{t['subject']}] {t['topic']}**")
-                    with hd_r:
-                        st.caption(f"{delay_badge} ・ {phase_icon} ・ 間隔 {t['interval']}日 / 定着度 {t['ease_factor']:.2f}")
+                    st.markdown(f"{imp_badge} **[{t['subject']}] {t['topic']}**")
+                    st.caption(f"{delay_badge} ・ {phase_icon} ・ 間隔 {t['interval']}日 / 定着度 {t['ease_factor']:.2f}")
 
                     if leech_info:
-                        st.warning(f"🩸 沼タスク注意（{leech_info['reason']} ／ 直近: {leech_info['recent_trail']}）— 回数だけでなくテキスト確認やメモ見直しがおすすめです")
+                        st.warning(f"🩸 沼タスク注意（{leech_info['reason']} ／ 直近: {leech_info['recent_trail']}）— テキスト確認やメモ見直しがおすすめです")
 
                     if cur_memo:
                         st.info(f"📝 前回のメモ: {cur_memo}")
@@ -1723,7 +1828,7 @@ with tab_today:
                         label_visibility="collapsed",
                     )
 
-                    b1, b2, b3, b4, b5 = st.columns([1, 1, 1, 1, 1])
+                    b1, b2 = compact_columns(2, gap="small")
                     if b1.button("😣 Again", key=f"td_again_{tid}", width="stretch"):
                         nxt = update_task(tid, "Again", int(t["interval"]), float(t["ease_factor"]), today_focus_d, memo=inline_memo)
                         st.session_state.today_feedback_banner = f"😣 Again: [{t['subject']}] {t['topic']} → 次回 {nxt}"
@@ -1732,6 +1837,8 @@ with tab_today:
                         nxt = update_task(tid, "Hard", int(t["interval"]), float(t["ease_factor"]), today_focus_d, memo=inline_memo)
                         st.session_state.today_feedback_banner = f"😐 Hard: [{t['subject']}] {t['topic']} → 次回 {nxt}"
                         st.rerun()
+
+                    b3, b4 = compact_columns(2, gap="small")
                     if b3.button("😊 Good", type="primary", key=f"td_good_{tid}", width="stretch"):
                         nxt = update_task(tid, "Good", int(t["interval"]), float(t["ease_factor"]), today_focus_d, memo=inline_memo)
                         st.session_state.today_feedback_banner = f"😊 Good: [{t['subject']}] {t['topic']} → 次回 {nxt}"
@@ -1740,7 +1847,8 @@ with tab_today:
                         nxt = update_task(tid, "Easy", int(t["interval"]), float(t["ease_factor"]), today_focus_d, memo=inline_memo)
                         st.session_state.today_feedback_banner = f"🤩 Easy: [{t['subject']}] {t['topic']} → 次回 {nxt}"
                         st.rerun()
-                    if b5.button("📅 明日へ", key=f"td_tmr_{tid}", width="stretch", help="予定日を明日に先送り"):
+
+                    if st.button("📅 明日へ先送り", key=f"td_tmr_{tid}", width="stretch", help="予定日を明日に先送り"):
                         tmr_str = (today_focus_d + timedelta(days=1)).strftime('%Y-%m-%d')
                         update_task_date(tid, tmr_str)
                         if inline_memo != cur_memo:
@@ -1788,13 +1896,13 @@ with tab_voice:
     with col_voice_main:
         input_mode = st.segmented_control(
             "入力方法",
-            ["🎙️ リアルタイム音声", "🎧 高精度AI録音", "⌨️ テキスト入力"],
-            default="🎙️ リアルタイム音声",
+            ["🎙️ 音声", "🎧 AI録音", "⌨️ テキスト"],
+            default="🎙️ 音声",
             key="voice_input_mode",
             label_visibility="collapsed",
-        )
+        ) or "🎙️ 音声"
 
-        if input_mode == "🎙️ リアルタイム音声":
+        if input_mode == "🎙️ 音声":
             submitted_payload = va.render_web_speech_mic(
                 key="study_web_speech_mic",
                 reset_token=st.session_state.voice_mic_reset_token,
@@ -1807,7 +1915,7 @@ with tab_voice:
                     _run_voice_parse(text_input=spoken_text)
                     st.rerun()
 
-        elif input_mode == "🎧 高精度AI録音":
+        elif input_mode == "🎧 AI録音":
             if not va.is_ai_configured(voice_cfg):
                 st.info("💡 高精度AI録音（専門用語・複数タスクの自然な発話に強いモード）を使うには、左サイドバーの「⚙️ AI連携を設定する」から Gemini または OpenAI のAPIキーを設定してください。")
             audio_val = st.audio_input(
@@ -2090,16 +2198,14 @@ with tab_voice:
                 st.rerun()
 
     with col_voice_side:
-        with st.container(border=True):
-            st.subheader("📋 今日・遅れているタスク")
-            today_d = datetime.now().date()
-            today_iso = today_d.strftime('%Y-%m-%d')
-            due_tasks = [t for t in all_tasks_records if str(t["next_review"])[:10] <= today_iso]
-
+        today_d = datetime.now().date()
+        today_iso = today_d.strftime('%Y-%m-%d')
+        due_tasks = [t for t in all_tasks_records if str(t["next_review"])[:10] <= today_iso]
+        with st.expander(f"📋 今日・遅れているタスク（{len(due_tasks)}件）", expanded=True):
             if not due_tasks:
                 st.success("🎉 今日までに予定されているタスクはすべて完了しています！")
             else:
-                st.caption(f"全 {len(due_tasks)} 件（マイクで読み上げる際の参考にどうぞ。右のボタンで1タップGood記録もできます）")
+                st.caption("読み上げの参考にどうぞ。右のボタンで1タップGood記録もできます。")
                 for t in due_tasks[:12]:
                     t_date_str = str(t["next_review"])[:10]
                     try:
@@ -2107,12 +2213,12 @@ with tab_voice:
                     except ValueError:
                         delay = 0
                     tag = f"🔴 {delay}日遅れ" if delay > 0 else "🟢 今日"
-                    row_l, row_r = st.columns([4, 1], vertical_alignment="center")
+                    row_l, row_r = compact_columns([3, 1], vertical_alignment="center")
                     with row_l:
                         st.markdown(f"**[{t['subject']}]** {t['topic']}")
                         st.caption(tag)
                     with row_r:
-                        if st.button("Good", key=f"quick_good_{t['id']}", help="今日の日付でGoodとして即記録"):
+                        if st.button("Good", key=f"quick_good_{t['id']}", width="stretch", help="今日の日付でGoodとして即記録"):
                             next_rev = update_task(
                                 int(t["id"]),
                                 "Good",
@@ -2129,24 +2235,76 @@ with tab_voice:
 
 # --- タブ1: 📅 カレンダー ---
 with tab1:
-    st.header("学習カレンダー")
-    
-    cal_mode = st.radio(
-        "表示モード",
-        ["📅 予定カレンダー", "✅ 実績カレンダー"],
-        horizontal=True,
-        label_visibility="collapsed"
-    )
-    
-    if cal_mode == "📅 予定カレンダー":
+    st.header("📅 学習カレンダー")
+
+    cal_ctl_l, cal_ctl_r = st.columns([1, 1], vertical_alignment="center")
+    with cal_ctl_l:
+        cal_mode = st.segmented_control(
+            "種類",
+            ["📅 予定", "✅ 実績"],
+            default="📅 予定",
+            key="cal_mode_seg",
+            label_visibility="collapsed",
+        ) or "📅 予定"
+    with cal_ctl_r:
+        cal_view_choice = st.segmented_control(
+            "表示形式",
+            ["📱 リスト（スマホ推奨）", "🗓️ 月カレンダー"],
+            default="📱 リスト（スマホ推奨）",
+            key="cal_view_seg",
+            label_visibility="collapsed",
+        ) or "📱 リスト（スマホ推奨）"
+
+    is_list_view = cal_view_choice == "📱 リスト（スマホ推奨）"
+    cal_initial_view = "listWeek" if is_list_view else "dayGridMonth"
+    cal_view_key = "list" if is_list_view else "month"
+
+    mobile_fc_css = """
+        .fc-event-title {
+            font-weight: normal;
+            font-size: 0.85em;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .fc-list-event-title {
+            white-space: normal !important;
+            word-break: break-word;
+            font-size: 0.92em;
+        }
+        @media (max-width: 640px) {
+            .fc .fc-toolbar {
+                flex-wrap: wrap;
+                gap: 6px;
+                margin-bottom: 0.6em !important;
+            }
+            .fc .fc-toolbar-title {
+                font-size: 1.05em !important;
+            }
+            .fc .fc-button {
+                padding: 0.3em 0.55em !important;
+                font-size: 0.8em !important;
+            }
+            .fc .fc-daygrid-day-number {
+                font-size: 0.78em !important;
+                padding: 2px 4px !important;
+            }
+            .fc-event-title {
+                font-size: 0.72em !important;
+            }
+        }
+    """
+
+    if cal_mode == "📅 予定":
         render_reschedule_alert("cal")
         render_overload_alert("cal")
-        
+
         df = db.read_df("SELECT * FROM tasks", sqlite_path=DB_PATH)
-        
+
         subject_color_map = get_subject_color_map()
         events = []
         if not df.empty:
+            title_limit = 42 if is_list_view else 18
             for index, row in df.iterrows():
                 color = subject_color_map.get(row['subject']) or _default_color_for_subject(row['subject'], index)
 
@@ -2154,7 +2312,7 @@ with tab1:
                 memo_val = str(row['memo']).strip() if 'memo' in row and pd.notna(row['memo']) else ""
                 memo_mark = "📝" if memo_val else ""
                 topic_str = str(row['topic'])
-                display_topic = topic_str[:20] + "..." if len(topic_str) > 20 else topic_str
+                display_topic = topic_str[:title_limit] + "..." if len(topic_str) > title_limit else topic_str
                 start_str = row['next_review'].strftime('%Y-%m-%d') if not isinstance(row['next_review'], str) else row['next_review']
 
                 events.append({
@@ -2177,28 +2335,24 @@ with tab1:
 
         calendar_options = {
             "headerToolbar": {
-                "left": "today prev,next",
+                "left": "prev,next today",
                 "center": "title",
-                "right": "dayGridMonth,listWeek",
+                "right": "listWeek,dayGridMonth",
             },
-            "initialView": "dayGridMonth",
+            "initialView": cal_initial_view,
             "locale": "ja",
             "selectable": True,
-            "height": 900,
-            "dayMaxEvents": 5,
+            "height": 560 if is_list_view else 760,
+            "dayMaxEvents": 3,
         }
 
-        custom_css = """
-            .fc-event-title { 
-                font-weight: normal; 
-                font-size: 0.85em; 
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap; 
-            }
-        """
         if tab1.open:
-            state = calendar(events=events, options=calendar_options, custom_css=custom_css, key="study_calendar")
+            state = calendar(
+                events=events,
+                options=calendar_options,
+                custom_css=mobile_fc_css,
+                key=f"study_calendar_{cal_view_key}",
+            )
 
             if state and state.get("eventClick"):
                 clicked_event = state["eventClick"]["event"]
@@ -2207,7 +2361,7 @@ with tab1:
 
     else:
         st.caption("🟢Easy / 🔵Good / 🟠Hard / 🔴Again（タップで詳細表示）")
-        
+
         df_history = db.read_df("SELECT * FROM history ORDER BY reviewed_date DESC, id DESC", sqlite_path=DB_PATH)
         all_data = db.read_df("SELECT id, topic FROM tasks", sqlite_path=DB_PATH)
 
@@ -2236,15 +2390,16 @@ with tab1:
             }
 
             history_events = []
+            hist_title_limit = 38 if is_list_view else 12
             for _, row in df_merged.iterrows():
                 fb = row['feedback']
                 bg_color, icon = feedback_styles.get(fb, ('#95a5a6', '✅'))
-                
+
                 rev_date = row['reviewed_date']
                 start_str = rev_date.strftime('%Y-%m-%d') if not isinstance(rev_date, str) else rev_date[:10]
-                
+
                 topic_str = str(row['topic'])
-                display_topic = topic_str[:10] + "..." if len(topic_str) > 10 else topic_str
+                display_topic = topic_str[:hist_title_limit] + "..." if len(topic_str) > hist_title_limit else topic_str
 
                 history_events.append({
                     "title": f"{icon} {row['subject']}: {display_topic}",
@@ -2262,32 +2417,22 @@ with tab1:
 
             hist_cal_options = {
                 "headerToolbar": {
-                    "left": "today prev,next",
+                    "left": "prev,next today",
                     "center": "title",
-                    "right": "dayGridMonth,listWeek",
+                    "right": "listWeek,dayGridMonth",
                 },
-                "initialView": "dayGridMonth",
+                "initialView": cal_initial_view,
                 "locale": "ja",
-                "height": 650,
-                "dayMaxEvents": 4,
+                "height": 540 if is_list_view else 640,
+                "dayMaxEvents": 3,
             }
-
-            hist_cal_css = """
-                .fc-event-title { 
-                    font-weight: normal; 
-                    font-size: 0.85em; 
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap; 
-                }
-            """
 
             if tab1.open:
                 hist_state = calendar(
                     events=history_events,
                     options=hist_cal_options,
-                    custom_css=hist_cal_css,
-                    key="history_calendar"
+                    custom_css=mobile_fc_css,
+                    key=f"history_calendar_{cal_view_key}",
                 )
 
                 if hist_state and hist_state.get("eventClick"):
@@ -2325,17 +2470,9 @@ with tab2:
                 target_date_bulk = st.date_input("完了目標日", value=default_target_bulk)
                 
             st.write("▼ 未学習タスクの曜日ごとの配分ウェイト（比重）")
-            bc1, bc2, bc3, bc4, bc5, bc6, bc7 = st.columns(7)
-            with bc1: bw_mon = st.number_input("月", min_value=0, value=1)
-            with bc2: bw_tue = st.number_input("火", min_value=0, value=1)
-            with bc3: bw_wed = st.number_input("水", min_value=0, value=1)
-            with bc4: bw_thu = st.number_input("木", min_value=0, value=1)
-            with bc5: bw_fri = st.number_input("金", min_value=0, value=1)
-            with bc6: bw_sat = st.number_input("土", min_value=0, value=3)
-            with bc7: bw_sun = st.number_input("日", min_value=0, value=3)
-            bulk_weights = [bw_mon, bw_tue, bw_wed, bw_thu, bw_fri, bw_sat, bw_sun]
+            bulk_weights = render_weekday_weights([1, 1, 1, 1, 1, 3, 3], "bulk_w")
             
-            bulk_submitted = st.form_submit_button("逆算スケジュールを生成する", type="primary")
+            bulk_submitted = st.form_submit_button("逆算スケジュールを生成する", type="primary", width="stretch")
             
             if bulk_submitted:
                 completed_count = min(completed_count_raw, bulk_total)
@@ -2397,7 +2534,7 @@ with tab2:
             single_status = st.radio("現在の状態", ["🆕 新規着手", "🔄 すでに学習済み（復習として追加）"], horizontal=True)
             single_memo = st.text_input("📝 ひとことメモ（任意・注意点など）", placeholder="例: 計算過程の符号ミスに注意")
             
-            submitted = st.form_submit_button("登録")
+            submitted = st.form_submit_button("登録する", type="primary", width="stretch")
             if submitted and single_topic:
                 is_rev = 1 if single_status == "🔄 すでに学習済み（復習として追加）" else 0
                 add_single_task(single_subject, single_topic, single_date.strftime('%Y-%m-%d'), is_review=is_rev, memo=single_memo, importance=single_importance)
@@ -2419,17 +2556,17 @@ with tab_ronsho:
 
     src_mode = st.segmented_control(
         "読み込み元",
-        ["📥 自動受信ボックス（ronshoから送信）", "📂 JSONファイルをアップロード"],
-        default="📥 自動受信ボックス（ronshoから送信）",
+        ["📥 受信ボックス", "📂 JSONアップロード"],
+        default="📥 受信ボックス",
         key="ronsho_src_mode",
         label_visibility="collapsed",
-    )
+    ) or "📥 受信ボックス"
 
     loaded_payload = None
     active_inbox_entry = None
     session_key_suffix = "none"
 
-    if src_mode == "📥 自動受信ボックス（ronshoから送信）":
+    if src_mode == "📥 受信ボックス":
         if not pending_ronsho_entries:
             st.info(
                 "未処理の演習結果はありません。`ronsho-app` の演習結果画面（サマリー）で **「復習アプリへ送る（親タスクに集約）」** を押すと、ここに自動で届きます。"
@@ -2475,15 +2612,16 @@ with tab_ronsho:
         if not groups:
             st.warning("取り込める演習レコードが含まれていませんでした。")
         else:
-            rm1, rm2, rm3, rm4 = st.columns(4)
+            rm1, rm2 = compact_columns(2, gap="small")
             with rm1:
                 st.metric("演習問題数", f"{loaded_payload.get('totalCount', 0)} 問")
             with rm2:
                 st.metric("合格", f"{loaded_payload.get('passedCount', 0)} 問")
+            rm3, rm4 = compact_columns(2, gap="small")
             with rm3:
                 st.metric("要復習", f"{loaded_payload.get('failedCount', 0)} 問")
             with rm4:
-                st.metric("集約後の親論点数", f"{len(groups)} 論点")
+                st.metric("集約後の親論点", f"{len(groups)} 論点")
 
             st.divider()
             st.subheader("🎯 親タスクへの集約プレビュー")
@@ -2673,24 +2811,14 @@ with tab3:
         exam_date_input = st.date_input("🏆 最終試験日 (本番)", value=default_exam)
         
     st.subheader("2. 曜日ごとの学習ウェイト（比重）設定")
-    
-    wc1, wc2, wc3, wc4, wc5, wc6, wc7 = st.columns(7)
-    with wc1: w_mon = st.number_input("月", min_value=0, value=1)
-    with wc2: w_tue = st.number_input("火", min_value=0, value=1)
-    with wc3: w_wed = st.number_input("水", min_value=0, value=1)
-    with wc4: w_thu = st.number_input("木", min_value=0, value=1)
-    with wc5: w_fri = st.number_input("金", min_value=0, value=1)
-    with wc6: w_sat = st.number_input("土", min_value=0, value=3) 
-    with wc7: w_sun = st.number_input("日", min_value=0, value=3)
-    
-    day_weights = [w_mon, w_tue, w_wed, w_thu, w_fri, w_sat, w_sun]
+    day_weights = render_weekday_weights([1, 1, 1, 1, 1, 3, 3], "excel_w")
 
     if uploaded_file is not None:
         try:
             df_import = pd.read_excel(uploaded_file)
-            st.dataframe(df_import.head(3), use_container_width=True)
+            st.dataframe(df_import.head(3), width="stretch")
             
-            if st.button("この設定でスケジュールを生成する", type="primary"):
+            if st.button("この設定でスケジュールを生成する", type="primary", width="stretch"):
                 if target_date_excel <= start_date_excel:
                     st.error("エラー：1周完了の目標日は開始日より後にしてください。")
                 elif sum(day_weights) == 0:
@@ -2749,14 +2877,14 @@ with tab4:
     week_delta = this_week_cnt - prev_week_cnt
 
     st.subheader("🗓️ 学習習慣・ストリーク＆週次ふりかえり")
-    hm_m1, hm_m2, hm_m3 = st.columns(3)
+    hm_m1, hm_m2, hm_m3 = compact_columns(3, gap="small")
     with hm_m1:
-        st.metric("🔥 連続学習ストリーク", f"{cur_streak} 日", f"最長記録: {max_streak} 日", delta_color="off")
+        st.metric("🔥 連続学習", f"{cur_streak} 日", f"最長 {max_streak}日", delta_color="off")
     with hm_m2:
-        st.metric("📅 直近7日間の学習件数", f"{this_week_cnt} 件", f"{week_delta:+d} 件（前週比）")
+        st.metric("📅 7日間", f"{this_week_cnt} 件", f"前週比 {week_delta:+d}")
     with hm_m3:
         active_days_7 = this_week_df['rev_date'].nunique() if not this_week_df.empty else 0
-        st.metric("✅ 今週の学習日数", f"{active_days_7} / 7 日")
+        st.metric("✅ 今週日数", f"{active_days_7}/7 日")
 
     # GitHub風 学習ヒートマップ（直近16週間）
     start_heat = today_date - timedelta(days=today_date.weekday() + 15 * 7)
@@ -2782,9 +2910,9 @@ with tab4:
         week_order = heat_df.sort_values("week_idx")["週"].unique().tolist()
         heat_chart = (
             alt.Chart(heat_df)
-            .mark_rect(cornerRadius=3, stroke="#ffffff", strokeWidth=2)
+            .mark_rect(cornerRadius=3, stroke="#ffffff", strokeWidth=1.5)
             .encode(
-                x=alt.X("週:O", sort=week_order, title="週（月曜起点・直近16週間）", axis=alt.Axis(labelAngle=0)),
+                x=alt.X("週:O", sort=week_order, title=None, axis=alt.Axis(labelAngle=-45, labelOverlap=True)),
                 y=alt.Y("曜日:O", sort=weekday_labels, title=None),
                 color=alt.Color(
                     "件数:Q",
@@ -2793,7 +2921,7 @@ with tab4:
                         range=["#ebedf0", "#9be9a8", "#40c463", "#30a14e", "#216e39"],
                         clamp=True,
                     ),
-                    legend=alt.Legend(title="学習件数"),
+                    legend=alt.Legend(title="件数", orient="bottom"),
                 ),
                 tooltip=[
                     alt.Tooltip("日付:N", title="日付"),
@@ -2801,7 +2929,7 @@ with tab4:
                     alt.Tooltip("件数:Q", title="学習件数"),
                 ],
             )
-            .properties(height=185)
+            .properties(height=180)
         )
         st.altair_chart(heat_chart, width="stretch")
 
@@ -2878,15 +3006,16 @@ with tab4:
             debt_df['debt_level'] = debt_df.apply(categorize_debt, axis=1)
 
         st.subheader("🔥 総合学習スコア")
-        m1, m2, m3, m4 = st.columns(4)
+        m1, m2 = compact_columns(2, gap="small")
         with m1:
-            st.metric("📊 学習率 (着手進捗)", f"{learning_rate:.1f}%", f"{reviewed_tasks} / {total_tasks} 件完了")
+            st.metric("📊 学習率", f"{learning_rate:.1f}%", f"{reviewed_tasks}/{total_tasks} 件")
         with m2:
-            st.metric("🧠 定着率 (長期記憶化)", f"{retention_rate:.1f}%", f"{retention_tasks} 件マスター")
+            st.metric("🧠 定着率", f"{retention_rate:.1f}%", f"{retention_tasks} 件マスター")
+        m3, m4 = compact_columns(2, gap="small")
         with m3:
-            st.metric("💸 復習負債・遅延合計", f"{total_debt_days} 日分", f"対象 {total_debt_tasks} 件", delta_color="inverse")
+            st.metric("💸 復習負債", f"{total_debt_days} 日分", f"対象 {total_debt_tasks} 件", delta_color="inverse")
         with m4:
-            st.metric("🩸 沼タスク（リーチ）", f"{len(leech_map)} 件", "要注意論点" if leech_map else "なし", delta_color="inverse" if leech_map else "off")
+            st.metric("🩸 沼タスク", f"{len(leech_map)} 件", "要注意" if leech_map else "なし", delta_color="inverse" if leech_map else "off")
 
         st.divider()
 
@@ -2950,7 +3079,12 @@ with tab4:
                 fig_debt_pie = px.pie(level_counts, values='件数', names='重症度', hole=0.5,
                                       color='重症度', color_discrete_map=color_map_debt,
                                       category_orders={"重症度": level_order})
-                st.plotly_chart(fig_debt_pie, use_container_width=True, key="debt_pie_chart_app")
+                fig_debt_pie.update_layout(
+                    margin=dict(l=8, r=8, t=16, b=56),
+                    legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
+                    height=320,
+                )
+                st.plotly_chart(fig_debt_pie, width="stretch", key="debt_pie_chart_app")
 
             with d_col2:
                 st.write("▼ 科目別の負債状況 (遅延日数合計)")
@@ -2958,8 +3092,9 @@ with tab4:
                 subj_debt = subj_debt.sort_values('delay_days', ascending=True)
                 
                 fig_debt_bar = px.bar(subj_debt, x='delay_days', y='subject', orientation='h',
-                                      labels={'delay_days': '遅延日数の合計', 'subject': '科目'})
-                st.plotly_chart(fig_debt_bar, use_container_width=True, key="debt_bar_chart_app")
+                                      labels={'delay_days': '遅延日数合計', 'subject': ''})
+                fig_debt_bar.update_layout(margin=dict(l=8, r=12, t=16, b=36), height=320)
+                st.plotly_chart(fig_debt_bar, width="stretch", key="debt_bar_chart_app")
 
             st.write("▼ 返済優先順位リスト（遅延が長く、苦手なもの順）")
             priority_debt = debt_df.sort_values(by=['delay_days', 'ease_factor'], ascending=[False, True]).head(10)
@@ -2967,7 +3102,7 @@ with tab4:
             display_debt = priority_debt[['subject', 'topic', 'delay_days', 'debt_level', 'ease_factor']].copy()
             display_debt.columns = ['科目', 'タスク内容', '遅延日数', 'レベル', '現在の定着度(Ease)']
             
-            st.dataframe(display_debt, use_container_width=True, hide_index=True)
+            st.dataframe(display_debt, width="stretch", hide_index=True)
 
         st.divider()
 
@@ -2992,10 +3127,17 @@ with tab4:
         fig_portfolio = px.bar(
             phase_df, x='タスク数', y='subject', color='フェーズ',
             orientation='h', color_discrete_map=phase_color_map,
-            category_orders={"フェーズ": list(phase_color_map.keys())}
+            category_orders={"フェーズ": list(phase_color_map.keys())},
+            labels={'subject': ''}
         )
-        fig_portfolio.update_layout(barmode='stack', yaxis={'categoryorder': 'total ascending'})
-        st.plotly_chart(fig_portfolio, use_container_width=True, key="portfolio_chart_app")
+        fig_portfolio.update_layout(
+            barmode='stack',
+            yaxis={'categoryorder': 'total ascending'},
+            margin=dict(l=8, r=12, t=16, b=72),
+            legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="center", x=0.5, title=None),
+            height=380,
+        )
+        st.plotly_chart(fig_portfolio, width="stretch", key="portfolio_chart_app")
 
 # --- タブ: 📓 弱点ファイナルノート ---
 with tab_notes:
@@ -3134,7 +3276,7 @@ with tab5:
             display_hist = df_merged[['reviewed_date', 'subject', 'topic', 'feedback']].copy()
             display_hist['reviewed_date'] = pd.to_datetime(display_hist['reviewed_date']).dt.strftime('%Y-%m-%d')
             display_hist.columns = ['学習日', '科目', '学習項目', '理解度評価']
-            st.dataframe(display_hist, use_container_width=True, hide_index=True)
+            st.dataframe(display_hist, width="stretch", hide_index=True)
         else:
             st.info("まだ学習履歴がありません。")
 

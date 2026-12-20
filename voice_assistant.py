@@ -127,7 +127,7 @@ _VOICE_MIC_HTML = """
     </button>
   </div>
   <div id="status-line" class="status-line">
-    ボタンを押して「今日、財務計算の3回目をやってできた」のように話してください（Chrome / Edge推奨）
+    ボタンを押して「今日、財務計算の3回目をやってできた」のように話してください（iPhone/Safariで反応しない場合は「🎧 AI録音」推奨）
   </div>
   <div id="transcript-box" class="transcript-box empty">
     ここに話した内容がリアルタイム表示されます...
@@ -239,6 +239,32 @@ _VOICE_MIC_CSS = """
   color: #b91c1c;
   font-size: 12px;
 }
+@media (max-width: 600px) {
+  .voice-card {
+    padding: 12px;
+    gap: 8px;
+  }
+  .voice-top {
+    gap: 8px;
+  }
+  .mic-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 48px;
+    font-size: 16px;
+    padding: 12px 16px;
+  }
+  .action-btn {
+    flex: 1 1 42%;
+    min-height: 44px;
+    font-size: 14px;
+    text-align: center;
+  }
+  .transcript-box {
+    font-size: 15px;
+    min-height: 64px;
+  }
+}
 """
 
 _VOICE_MIC_JS = """
@@ -299,7 +325,7 @@ export default function (component) {
       micLabel.textContent = "🎙️ マイクで話す";
       statusLine.textContent = combined
         ? "確認して「✨ この内容で解析」を押すか、続けて話し足せます"
-        : "ボタンを押して「今日、財務計算の3回目をやってできた」のように話してください（Chrome / Edge推奨）";
+        : "ボタンを押して「今日、財務計算の3回目をやってできた」のように話してください（iPhone/Safariで反応しない場合は「🎧 AI録音」推奨）";
     }
 
     if (!combined) {
