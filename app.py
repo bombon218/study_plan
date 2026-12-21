@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import html
 import io
+import json
 import db_adapter as db
 import voice_assistant as va
 import ronsho_bridge as rb
@@ -153,15 +154,46 @@ def _load_db_snapshot(db_path, is_pg):
 def _load_pending_ronsho_cached(db_path, is_pg):
     return rb.list_pending_entries(db_path)
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _load_archived_ronsho_cached(db_path, is_pg):
+    return rb.list_archived_entries(db_path, limit=10)
+
 def get_db_snapshot():
     return _load_db_snapshot(DB_PATH, db.is_postgres())
 
 def get_pending_ronsho_entries():
     return _load_pending_ronsho_cached(DB_PATH, db.is_postgres())
 
+def get_archived_ronsho_entries():
+    return _load_archived_ronsho_cached(DB_PATH, db.is_postgres())
+
+def get_saved_ronsho_links():
+    return rb.load_saved_parent_links(get_db_snapshot()["settings"])
+
+def save_ronsho_links(links_dict):
+    clean = {}
+    for k, v in (links_dict or {}).items():
+        ks = str(k or "").strip()
+        if not ks:
+            continue
+        try:
+            clean[ks] = int(v)
+        except (TypeError, ValueError):
+            continue
+    conn = db.get_connection(DB_PATH)
+    c = conn.cursor()
+    c.execute(
+        "REPLACE INTO settings (key, value) VALUES ('ronsho_parent_links', ?)",
+        (json.dumps(clean, ensure_ascii=False),),
+    )
+    conn.commit()
+    conn.close()
+    invalidate_app_cache()
+
 def invalidate_app_cache():
     _load_db_snapshot.clear()
     _load_pending_ronsho_cached.clear()
+    _load_archived_ronsho_cached.clear()
 
 SUBJECT_COLOR_PALETTE = [
     "#3498db", "#1abc9c", "#e84393", "#00b894",
@@ -2826,9 +2858,11 @@ with tab_ronsho:
                     st.write(f"- {line}")
             st.session_state.ronsho_commit_results = []
 
+        saved_ronsho_links = get_saved_ronsho_links()
+
         src_mode = st.segmented_control(
             "読み込み元",
-            ["📥 受信ボックス", "📂 JSONアップロード"],
+            ["📥 受信ボックス", "📜 処理済み履歴", "📂 JSONアップロード"],
             default="📥 受信ボックス",
             key="ronsho_src_mode",
             label_visibility="collapsed",
@@ -2838,19 +2872,19 @@ with tab_ronsho:
         active_inbox_entry = None
         session_key_suffix = "none"
 
+        def _fmt_session_entry(ent):
+            d = ent.get("payload") or {}
+            src_icon = "☁️" if str(ent.get("source", "")).startswith("db") else "💻"
+            return f"{src_icon} {d.get('sessionDate', '')} ｜ 全{d.get('totalCount', '?')}問（要復習 {d.get('failedCount', '?')}問） — {ent.get('name', '')}"
+
         if src_mode == "📥 受信ボックス":
             if not pending_ronsho_entries:
                 st.info(
-                    "未処理の演習結果はありません。`ronsho-app` の演習結果画面（サマリー）で **「復習アプリへ送る（親タスクに集約）」** を押すと、ここに自動で届きます。"
+                    "未処理の演習結果はありません。`ronsho-app` の演習結果画面（サマリー）で **「復習アプリへ送る（親タスクに集約）」** を押すと、ここに自動で届きます。（過去に反映したデータを見直したい場合は上の「📜 処理済み履歴」から開けます）"
                 )
             else:
                 sel_col, act_col = st.columns([3, 1], vertical_alignment="bottom")
                 with sel_col:
-                    def _fmt_session_entry(ent):
-                        d = ent.get("payload") or {}
-                        src_icon = "☁️" if ent.get("source") == "db" else "💻"
-                        return f"{src_icon} {d.get('sessionDate', '')} ｜ 全{d.get('totalCount', '?')}問（要復習 {d.get('failedCount', '?')}問） — {ent.get('name', '')}"
-
                     active_inbox_entry = st.selectbox(
                         f"未処理の演習セッション（{len(pending_ronsho_entries)}件）",
                         pending_ronsho_entries,
@@ -2866,6 +2900,20 @@ with tab_ronsho:
                 if active_inbox_entry:
                     loaded_payload = active_inbox_entry.get("payload")
                     session_key_suffix = str(active_inbox_entry.get("key", "entry"))
+        elif src_mode == "📜 処理済み履歴":
+            archived_entries = get_archived_ronsho_entries()
+            if not archived_entries:
+                st.info("処理済みの受信履歴はまだありません。")
+            else:
+                sel_arch = st.selectbox(
+                    f"過去の処理済みセッション（直近 {len(archived_entries)}件・再確認や再反映ができます）",
+                    archived_entries,
+                    format_func=_fmt_session_entry,
+                    key="ronsho_arch_select",
+                )
+                if sel_arch:
+                    loaded_payload = sel_arch.get("payload")
+                    session_key_suffix = str(sel_arch.get("key", "arch"))
         else:
             up_json = st.file_uploader(
                 "ronsho-app から保存した JSON ファイルを選択",
@@ -2881,7 +2929,12 @@ with tab_ronsho:
                     st.error(f"JSONファイルの読み込みに失敗しました: {e}")
 
         if loaded_payload is not None:
-            groups = rb.aggregate_session_by_topic(loaded_payload, all_tasks_records, subject_options)
+            groups = rb.aggregate_session_by_topic(
+                loaded_payload,
+                all_tasks_records,
+                subject_options,
+                saved_links=saved_ronsho_links,
+            )
             if not groups:
                 st.warning("取り込める演習レコードが含まれていませんでした。")
             else:
@@ -2935,11 +2988,16 @@ with tab_ronsho:
                             "🔄 既存親タスクにメモ追記＋復習記録",
                             "📌 親タスクを新規作成",
                         ]
-                        # Default to memo-only so partial drills don't inflate history or prematurely advance next_review
-                        default_mode_idx = 0 if parent_task_ids else 2
+                        # 5問以上まとめて回した親タスクはデフォルトで「＋復習記録（1件だけ）」、4問以下のスキマ演習は「メモ追記のみ」
+                        if not parent_task_ids:
+                            default_mode_idx = 2
+                        elif grp["total_count"] >= 5:
+                            default_mode_idx = 1
+                        else:
+                            default_mode_idx = 0
 
                         chosen_mode = st.segmented_control(
-                            "反映方法（章を全部回した時だけ「＋復習記録」に変更推奨）",
+                            "反映方法（5問以上は＋復習記録・4問以下はメモのみが既定）",
                             mode_opts,
                             default=mode_opts[default_mode_idx],
                             key=f"rn_mode_{gkey}",
@@ -2998,7 +3056,14 @@ with tab_ronsho:
                             "feedback": chosen_fb,
                             "memo_line": memo_line.strip(),
                             "session_date": grp["session_date"],
+                            "link_keys": grp.get("link_keys") or [],
                         })
+
+                remember_links = st.checkbox(
+                    "📌 今回選んだ「ronshoの章 → 親タスク」の紐づけを自動記憶する（次回から100%自動振り分け）",
+                    value=True,
+                    key=f"rn_remember_links_{session_key_suffix}",
+                )
 
                 selected_plan = [p for p in ronsho_plan if p["enabled"]]
                 if st.button(
@@ -3009,6 +3074,8 @@ with tab_ronsho:
                     key=f"rn_commit_{session_key_suffix}",
                 ):
                     summary_lines = []
+                    updated_links = dict(saved_ronsho_links)
+                    links_changed = False
                     # Deduplicate by target task_id so the same parent task is NEVER recorded multiple times in one import!
                     existing_by_tid = {}
                     new_items = []
@@ -3019,6 +3086,11 @@ with tab_ronsho:
                             new_items.append(item)
                         elif item["task_id"] is not None:
                             tid = int(item["task_id"])
+                            if remember_links:
+                                for lk in item.get("link_keys") or []:
+                                    if updated_links.get(lk) != tid:
+                                        updated_links[lk] = tid
+                                        links_changed = True
                             if tid not in existing_by_tid:
                                 existing_by_tid[tid] = {
                                     "task_id": tid,
@@ -3071,16 +3143,23 @@ with tab_ronsho:
                             rev_dt = datetime.strptime(item["session_date"], "%Y-%m-%d").date()
                         except ValueError:
                             rev_dt = datetime.now().date()
-                        _, nxt = add_and_review_task(
+                        new_tid, nxt = add_and_review_task(
                             item["new_subject"],
                             item["new_topic"],
                             item["feedback"],
                             reviewed_date=rev_dt,
                             memo=item["memo_line"],
                         )
+                        if remember_links and new_tid is not None:
+                            for lk in item.get("link_keys") or []:
+                                updated_links[lk] = int(new_tid)
+                                links_changed = True
                         summary_lines.append(
                             f"📌 新規親タスク: [{item['new_subject']}] {item['new_topic']}（{item['feedback']} → 次回 {nxt}）"
                         )
+
+                    if links_changed:
+                        save_ronsho_links(updated_links)
 
                     if active_inbox_entry is not None:
                         rb.archive_entry(active_inbox_entry, DB_PATH)
@@ -3088,6 +3167,24 @@ with tab_ronsho:
 
                     st.session_state.ronsho_commit_results = summary_lines
                     st.rerun()
+
+        st.divider()
+        with st.expander(f"📌 記憶済みの紐づけルール（{len(saved_ronsho_links)}件）", expanded=False):
+            if not saved_ronsho_links:
+                st.caption("まだ記憶された紐づけはありません。上で親タスクを選んで反映すると自動で記憶されます。")
+            else:
+                st.caption("次回から ronsho-app の該当章・論点はここで記憶された親タスクへ確実に自動振り分けされます。")
+                for lkey, ltid in list(saved_ronsho_links.items()):
+                    t_meta = tasks_by_id.get(int(ltid))
+                    target_disp = f"[{t_meta['subject']}] {t_meta['topic']}" if t_meta else f"（削除済みタスク ID:{ltid}）"
+                    lc1, lc2 = compact_columns([4, 1], vertical_alignment="center")
+                    with lc1:
+                        st.markdown(f"`{lkey}` → **{target_disp}**")
+                    with lc2:
+                        if st.button("解除", key=f"del_rlink_{hash(lkey)}", width="stretch"):
+                            new_links = {k: v for k, v in saved_ronsho_links.items() if k != lkey}
+                            save_ronsho_links(new_links)
+                            st.rerun()
                 
 # --- タブ3: 📂 Excel取り込み ---
 with tab3:

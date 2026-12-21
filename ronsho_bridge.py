@@ -70,6 +70,84 @@ def list_pending_entries(sqlite_path: str | None = None) -> list[dict[str, Any]]
     return entries
 
 
+def list_archived_entries(sqlite_path: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
+    """Return recently processed/archived ronsho sessions so users can inspect or re-apply them."""
+    entries: list[dict[str, Any]] = []
+
+    if db.is_postgres():
+        try:
+            conn = db.get_connection(sqlite_path=sqlite_path)
+            c = conn.cursor()
+            c.execute(
+                "SELECT id, file_name, session_date, payload_json FROM ronsho_inbox "
+                "WHERE status = 'archived' ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            )
+            for row in c.fetchall():
+                rid, fname, sdate, raw_json = row[0], row[1], row[2], row[3]
+                payload = raw_json if isinstance(raw_json, dict) else json.loads(str(raw_json))
+                entries.append(
+                    {
+                        "source": "db_archived",
+                        "key": f"db_arch_{rid}",
+                        "db_id": int(rid),
+                        "name": str(fname or f"cloud_session_{rid}.json"),
+                        "session_date": str(sdate or payload.get("sessionDate", "")),
+                        "payload": payload,
+                    }
+                )
+            conn.close()
+        except Exception:
+            pass
+
+    if PROCESSED_DIR.exists():
+        for p in sorted(PROCESSED_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:limit]:
+            try:
+                payload = load_session_file(p)
+            except Exception:
+                continue
+            entries.append(
+                {
+                    "source": "file_archived",
+                    "key": f"file_arch_{p.stem}",
+                    "path": p,
+                    "name": p.name,
+                    "session_date": str(payload.get("sessionDate", "")),
+                    "payload": payload,
+                }
+            )
+    return entries[:limit]
+
+
+def build_link_key(mapped_subject: str, chapter: str, field: str, topic: str) -> str:
+    """Build a stable key for remembering which parent task a ronsho chapter/topic maps to."""
+    subj = str(mapped_subject or "").strip()
+    unit = str(chapter or "").strip() or str(field or "").strip() or str(topic or "").strip()
+    return f"{subj}::{unit}" if unit else subj
+
+
+def load_saved_parent_links(settings_map: dict[str, str] | None) -> dict[str, int]:
+    """Parse saved ronsho_parent_links JSON from settings dict."""
+    if not settings_map:
+        return {}
+    raw = settings_map.get("ronsho_parent_links", "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return {}
+        out: dict[str, int] = {}
+        for k, v in parsed.items():
+            try:
+                out[str(k)] = int(v)
+            except (TypeError, ValueError):
+                continue
+        return out
+    except Exception:
+        return {}
+
+
 def archive_entry(entry: dict[str, Any], sqlite_path: str | None = None) -> None:
     if entry.get("source") == "db" and entry.get("db_id") is not None:
         conn = db.get_connection(sqlite_path=sqlite_path)
@@ -357,9 +435,11 @@ def aggregate_session_by_topic(
     payload: dict[str, Any],
     tasks: list[dict[str, Any]],
     registered_subjects: list[str],
+    saved_links: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate fine-grained ronsho-app drill records into parent-task units (1 parent task = 1 card)
     so 10 questions inside the same chapter never create 10 duplicate history entries.
+    Uses user-learned saved_links first, then chapter/text matching.
     """
     raw_records = payload.get("records")
     if not isinstance(raw_records, list) or not raw_records:
@@ -367,6 +447,7 @@ def aggregate_session_by_topic(
 
     session_date = str(payload.get("sessionDate") or datetime.now().strftime("%Y-%m-%d"))[:10]
     tasks_by_id = {int(t["id"]): t for t in tasks if t.get("id") is not None}
+    links = saved_links or {}
 
     grouped: dict[tuple[str, ...], dict[str, Any]] = {}
 
@@ -378,10 +459,18 @@ def aggregate_session_by_topic(
         topic = str(rec.get("topic") or "").strip()
         chapter = str(rec.get("chapter") or "").strip()
         field = str(rec.get("field") or "").strip()
+        lkey = build_link_key(mapped_subj, chapter, field, topic)
 
-        matched_id, match_score, match_note = _match_parent_task(
-            mapped_subj, raw_subj, topic, chapter, field, tasks
-        )
+        # 1) Check user-learned explicit link first (100% deterministic!)
+        learned_tid = links.get(lkey)
+        if learned_tid is not None and int(learned_tid) in tasks_by_id:
+            matched_id = int(learned_tid)
+            match_score = 1.0
+            match_note = "📌 記憶済みの紐づけ"
+        else:
+            matched_id, match_score, match_note = _match_parent_task(
+                mapped_subj, raw_subj, topic, chapter, field, tasks
+            )
 
         # Group by matched parent task when confidently matched so each parent task appears ONCE!
         if matched_id is not None and match_score >= 0.45 and matched_id in tasks_by_id:
@@ -405,9 +494,12 @@ def aggregate_session_by_topic(
                 "matched_task_id": matched_id,
                 "match_score": match_score,
                 "match_note": match_note,
+                "link_keys": [lkey] if lkey else [],
                 "records": [],
             }
         else:
+            if lkey and lkey not in grouped[gkey]["link_keys"]:
+                grouped[gkey]["link_keys"].append(lkey)
             # Keep highest confidence note if multiple records merged into same group
             if match_score > grouped[gkey]["match_score"]:
                 grouped[gkey]["match_score"] = match_score
@@ -450,6 +542,7 @@ def aggregate_session_by_topic(
                 "matched_task_id": entry["matched_task_id"],
                 "match_score": entry["match_score"],
                 "match_note": entry["match_note"],
+                "link_keys": entry["link_keys"],
             }
         )
 
