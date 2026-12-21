@@ -150,6 +150,41 @@ def map_ronsho_subject(raw_subject: str, registered_subjects: list[str]) -> str:
     return registered_subjects[0] if registered_subjects else raw
 
 
+def _extract_chapter_numbers(text: str) -> list[int]:
+    """Extract chapter/section numbers from topic/chapter strings such as:
+    '1.監査総論', '1-6.適用される...', '論証2章', '論証集15.連結...', '論文集1〜2章'.
+    """
+    s = str(text or "").strip()
+    if not s:
+        return []
+    # Normalize full-width digits
+    s = s.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+
+    # Range like '1〜2章' or '3~4章' or '1-2章'
+    m_range = re.search(r"(\d+)\s*[〜～~\-]\s*(\d+)\s*章", s)
+    if m_range:
+        lo, hi = int(m_range.group(1)), int(m_range.group(2))
+        if 0 < lo <= hi and (hi - lo) <= 10:
+            return list(range(lo, hi + 1))
+
+    # Explicit '第N章' or 'N章'
+    m_ch = re.search(r"第?(\d+)\s*章", s)
+    if m_ch:
+        return [int(m_ch.group(1))]
+
+    # '論証集15.' or '論証15.'
+    m_ron = re.search(r"論証集?\s*(\d+)", s)
+    if m_ron:
+        return [int(m_ron.group(1))]
+
+    # Leading number like '1.監査総論' or '2-3.監査人の...'
+    m_lead = re.match(r"^\s*(\d+)(?:[\.\-・\s]|$)", s)
+    if m_lead:
+        return [int(m_lead.group(1))]
+
+    return []
+
+
 def _match_parent_task(
     mapped_subject: str,
     raw_subject: str,
@@ -158,12 +193,20 @@ def _match_parent_task(
     field: str,
     tasks: list[dict[str, Any]],
 ) -> tuple[int | None, float, str]:
-    """Find the best existing parent task in study_plan.db for a grouped ronsho topic."""
+    """Find the best existing parent task in study_plan.db for a ronsho record/group."""
     if not tasks:
         return None, 0.0, "既存タスクがありません"
 
-    query_terms = [t for t in [topic, chapter, field] if str(t or "").strip()]
+    query_terms = [t for t in [chapter, field, topic] if str(t or "").strip()]
     norm_queries = [_norm(q) for q in query_terms if _norm(q)]
+
+    # Extract chapter number from chapter/field first, then topic
+    q_ch_nums: list[int] = []
+    for src in (chapter, field, topic):
+        nums = _extract_chapter_numbers(src)
+        if nums:
+            q_ch_nums = nums
+            break
 
     best_id: int | None = None
     best_score = -1.0
@@ -176,11 +219,25 @@ def _match_parent_task(
         score = 0.0
         # Subject match
         if t_subj == mapped_subject or t_subj == raw_subject:
-            score += 0.38
+            score += 0.40
         elif mapped_subject and t_subj[:2] == mapped_subject[:2]:
             score += 0.25
         else:
-            score -= 0.20
+            score -= 0.30
+
+        # Prefer 論証 / 理論 parent tasks over Output問題 / 計算答練
+        if "論証" in t_topic or "論文集" in t_topic:
+            score += 0.08
+        elif "output" in t_topic.lower() or "答練" in t_topic:
+            score -= 0.12
+
+        # Chapter number alignment (e.g. '1.監査総論' -> '論証1章', NOT '論証2章')
+        t_ch_nums = _extract_chapter_numbers(t_topic)
+        if q_ch_nums and t_ch_nums:
+            if any(n in t_ch_nums for n in q_ch_nums):
+                score += 0.35
+            else:
+                score -= 0.25
 
         # Topic / chapter / field similarity
         best_text_sim = 0.0
@@ -196,7 +253,7 @@ def _match_parent_task(
             if sim > best_text_sim:
                 best_text_sim = sim
 
-        score += best_text_sim * 0.62
+        score += best_text_sim * 0.40
 
         if score > best_score:
             best_score = score
@@ -204,13 +261,13 @@ def _match_parent_task(
 
     if best_id is None or best_score < 0.35:
         return best_id, max(0.0, best_score), "❓ 近い親タスクが見つかりませんでした（下のリストから選択してください）"
-    if best_score >= 0.72:
+    if best_score >= 0.75:
         return best_id, best_score, "🎯 親タスクと高一致"
     return best_id, best_score, "🔍 候補タスク（念のため確認してください）"
 
 
 def _build_ronsho_memo_line(session_date: str, group_records: list[dict[str, Any]]) -> str:
-    """Create a concise one-line summary suitable for attaching to a parent task's memo."""
+    """Create a clean multi-line summary block suitable for attaching to a parent task's memo."""
     mmdd = session_date[5:].replace("-", "/") if len(session_date) >= 10 else session_date
     failed = [r for r in group_records if not r.get("passed", False)]
     avg_score = round(sum(int(r.get("score", 0)) for r in group_records) / max(1, len(group_records)))
@@ -218,14 +275,20 @@ def _build_ronsho_memo_line(session_date: str, group_records: list[dict[str, Any
     if not failed:
         return f"【ronsho {mmdd}】全{len(group_records)}問合格（平均{avg_score}点）"
 
-    snippets: list[str] = []
-    for r in failed[:5]:
+    header = f"【ronsho {mmdd}】全{len(group_records)}問中 要復習{len(failed)}問（平均{avg_score}点）"
+    bullet_lines: list[str] = []
+    for r in failed[:8]:
         qno = str(r.get("questionNo") or "").strip()
+        topic = str(r.get("topic") or "").strip()
         if qno:
             label = f"No.{qno}" if not qno.lower().startswith("no") else qno
+            if topic and topic != label:
+                label = f"{label} {topic[:16]}"
+        elif topic:
+            label = topic[:20] + ("…" if len(topic) > 20 else "")
         else:
             qtxt = str(r.get("question") or "").strip().replace("\n", " ")
-            label = (qtxt[:14] + "…") if len(qtxt) > 14 else (qtxt or "問")
+            label = (qtxt[:18] + "…") if len(qtxt) > 18 else (qtxt or "問")
 
         score = int(r.get("score", 0))
         missing = [str(k).strip() for k in (r.get("missingKeywords") or []) if str(k).strip()]
@@ -238,41 +301,55 @@ def _build_ronsho_memo_line(session_date: str, group_records: list[dict[str, Any
             detail = traps[0]
 
         if detail:
-            snippets.append(f"{label}({score}点:{detail})")
+            bullet_lines.append(f"・{label} ({score}点: {detail})")
         else:
-            snippets.append(f"{label}({score}点)")
+            bullet_lines.append(f"・{label} ({score}点)")
 
-    extra = f" ほか{len(failed) - 5}問" if len(failed) > 5 else ""
-    return f"【ronsho {mmdd}】要注意: " + ", ".join(snippets) + extra
+    if len(failed) > 8:
+        bullet_lines.append(f"・ほか要復習 {len(failed) - 8}問")
+
+    return "\n".join([header] + bullet_lines)
 
 
 def merge_ronsho_memo(existing_memo: str, new_ronsho_line: str) -> str:
-    """Merge a new 【ronsho ...】 line into a task's memo, replacing any previous 【ronsho ...】
-    entry while preserving all other multi-line user notes cleanly.
+    """Merge a new 【ronsho ...】 block into a task's memo, replacing any previous 【ronsho ...】
+    block (including its bullet lines) while preserving all other multi-line user notes cleanly.
     """
     existing = str(existing_memo or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    new_line = str(new_ronsho_line or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not new_line:
+    new_block = str(new_ronsho_line or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not new_block:
         return existing
     if not existing:
-        return new_line
+        return new_block
 
     kept_lines: list[str] = []
+    in_ronsho_block = False
+
     for raw_line in existing.split("\n"):
-        # Handle legacy single-line " / " joined memos cleanly without breaking user newlines
-        if " / 【ronsho" in raw_line or (raw_line.strip().startswith("【ronsho") and " / " in raw_line):
+        stripped = raw_line.strip()
+        if " / 【ronsho" in raw_line or (stripped.startswith("【ronsho") and " / " in raw_line):
             sub_parts = [p.strip() for p in re.split(r"\s+/\s+|\s*／\s*|\s*\|\s*", raw_line) if p.strip()]
             for sp in sub_parts:
                 if not sp.startswith("【ronsho"):
                     kept_lines.append(sp)
-        else:
-            if not raw_line.strip().startswith("【ronsho"):
-                kept_lines.append(raw_line.rstrip())
+            in_ronsho_block = False
+            continue
+
+        if stripped.startswith("【ronsho"):
+            in_ronsho_block = True
+            continue
+
+        if in_ronsho_block:
+            if stripped.startswith("・"):
+                continue
+            in_ronsho_block = False
+
+        kept_lines.append(raw_line.rstrip())
 
     while kept_lines and not kept_lines[-1].strip():
         kept_lines.pop()
 
-    kept_lines.append(new_line)
+    kept_lines.append(new_block)
     return "\n".join(kept_lines)
 
 
@@ -281,30 +358,66 @@ def aggregate_session_by_topic(
     tasks: list[dict[str, Any]],
     registered_subjects: list[str],
 ) -> list[dict[str, Any]]:
-    """Aggregate fine-grained ronsho-app drill records into parent-task (subject x topic) groups."""
+    """Aggregate fine-grained ronsho-app drill records into parent-task units (1 parent task = 1 card)
+    so 10 questions inside the same chapter never create 10 duplicate history entries.
+    """
     raw_records = payload.get("records")
     if not isinstance(raw_records, list) or not raw_records:
         return []
 
     session_date = str(payload.get("sessionDate") or datetime.now().strftime("%Y-%m-%d"))[:10]
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    tasks_by_id = {int(t["id"]): t for t in tasks if t.get("id") is not None}
+
+    grouped: dict[tuple[str, ...], dict[str, Any]] = {}
 
     for rec in raw_records:
         if not isinstance(rec, dict):
             continue
         raw_subj = str(rec.get("subject") or "").strip()
+        mapped_subj = map_ronsho_subject(raw_subj, registered_subjects)
         topic = str(rec.get("topic") or "").strip()
         chapter = str(rec.get("chapter") or "").strip()
         field = str(rec.get("field") or "").strip()
-        group_topic = topic or chapter or field or "論証演習"
-        grouped.setdefault((raw_subj, group_topic), []).append(rec)
+
+        matched_id, match_score, match_note = _match_parent_task(
+            mapped_subj, raw_subj, topic, chapter, field, tasks
+        )
+
+        # Group by matched parent task when confidently matched so each parent task appears ONCE!
+        if matched_id is not None and match_score >= 0.45 and matched_id in tasks_by_id:
+            parent_task = tasks_by_id[matched_id]
+            gkey = ("task", str(matched_id))
+            display_topic = str(parent_task.get("topic") or chapter or topic or "論証演習")
+            display_subj = str(parent_task.get("subject") or mapped_subj)
+        else:
+            fallback_name = chapter or field or topic or "論証演習"
+            gkey = ("fallback", mapped_subj, fallback_name)
+            display_topic = fallback_name
+            display_subj = mapped_subj
+
+        if gkey not in grouped:
+            grouped[gkey] = {
+                "raw_subject": raw_subj,
+                "mapped_subject": display_subj,
+                "topic": display_topic,
+                "chapter": chapter,
+                "field": field,
+                "matched_task_id": matched_id,
+                "match_score": match_score,
+                "match_note": match_note,
+                "records": [],
+            }
+        else:
+            # Keep highest confidence note if multiple records merged into same group
+            if match_score > grouped[gkey]["match_score"]:
+                grouped[gkey]["match_score"] = match_score
+                grouped[gkey]["match_note"] = match_note
+
+        grouped[gkey]["records"].append(rec)
 
     summaries: list[dict[str, Any]] = []
-    for (raw_subj, group_topic), recs in grouped.items():
-        mapped_subj = map_ronsho_subject(raw_subj, registered_subjects)
-        chapter = next((str(r.get("chapter") or "").strip() for r in recs if r.get("chapter")), "")
-        field = next((str(r.get("field") or "").strip() for r in recs if r.get("field")), "")
-
+    for entry in grouped.values():
+        recs = entry["records"]
         total = len(recs)
         passed = sum(1 for r in recs if r.get("passed"))
         failed = total - passed
@@ -316,17 +429,16 @@ def aggregate_session_by_topic(
             suggested_fb = "Again" if avg_score < 50 else "Hard"
 
         memo_line = _build_ronsho_memo_line(session_date, recs)
-        matched_id, match_score, match_note = _match_parent_task(
-            mapped_subj, raw_subj, group_topic, chapter, field, tasks
-        )
+        sub_topics = list(dict.fromkeys(str(r.get("topic") or "").strip() for r in recs if str(r.get("topic") or "").strip()))
 
         summaries.append(
             {
-                "raw_subject": raw_subj,
-                "mapped_subject": mapped_subj,
-                "topic": group_topic,
-                "chapter": chapter,
-                "field": field,
+                "raw_subject": entry["raw_subject"],
+                "mapped_subject": entry["mapped_subject"],
+                "topic": entry["topic"],
+                "sub_topics": sub_topics,
+                "chapter": entry["chapter"],
+                "field": entry["field"],
                 "session_date": session_date,
                 "total_count": total,
                 "passed_count": passed,
@@ -335,9 +447,9 @@ def aggregate_session_by_topic(
                 "records": recs,
                 "suggested_memo": memo_line,
                 "suggested_feedback": suggested_fb,
-                "matched_task_id": matched_id,
-                "match_score": match_score,
-                "match_note": match_note,
+                "matched_task_id": entry["matched_task_id"],
+                "match_score": entry["match_score"],
+                "match_note": entry["match_note"],
             }
         )
 

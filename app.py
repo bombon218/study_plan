@@ -2935,12 +2935,11 @@ with tab_ronsho:
                             "🔄 既存親タスクにメモ追記＋復習記録",
                             "📌 親タスクを新規作成",
                         ]
-                        default_mode_idx = 0 if not parent_task_ids else (0 if not has_fail else 1)
-                        if not parent_task_ids:
-                            default_mode_idx = 2
+                        # Default to memo-only so partial drills don't inflate history or prematurely advance next_review
+                        default_mode_idx = 0 if parent_task_ids else 2
 
                         chosen_mode = st.segmented_control(
-                            "反映方法",
+                            "反映方法（章を全部回した時だけ「＋復習記録」に変更推奨）",
                             mode_opts,
                             default=mode_opts[default_mode_idx],
                             key=f"rn_mode_{gkey}",
@@ -3003,53 +3002,85 @@ with tab_ronsho:
 
                 selected_plan = [p for p in ronsho_plan if p["enabled"]]
                 if st.button(
-                    f"✅ 選択した {len(selected_plan)} 論点を親タスクへまとめて反映する",
+                    f"✅ 選択した {len(selected_plan)} 親タスクへまとめて反映する",
                     type="primary",
                     disabled=len(selected_plan) == 0,
                     width="stretch",
                     key=f"rn_commit_{session_key_suffix}",
                 ):
                     summary_lines = []
+                    # Deduplicate by target task_id so the same parent task is NEVER recorded multiple times in one import!
+                    existing_by_tid = {}
+                    new_items = []
+                    fb_severity = {"Again": 0, "Hard": 1, "Good": 2, "Easy": 3}
+
                     for item in selected_plan:
+                        if item["mode"] == "📌 親タスクを新規作成":
+                            new_items.append(item)
+                        elif item["task_id"] is not None:
+                            tid = int(item["task_id"])
+                            if tid not in existing_by_tid:
+                                existing_by_tid[tid] = {
+                                    "task_id": tid,
+                                    "do_review": item["mode"] == "🔄 既存親タスクにメモ追記＋復習記録",
+                                    "feedback": item["feedback"],
+                                    "memo_lines": [item["memo_line"]] if item["memo_line"] else [],
+                                    "session_date": item["session_date"],
+                                }
+                            else:
+                                agg = existing_by_tid[tid]
+                                if item["mode"] == "🔄 既存親タスクにメモ追記＋復習記録":
+                                    if not agg["do_review"] or fb_severity.get(item["feedback"], 2) < fb_severity.get(agg["feedback"], 2):
+                                        agg["feedback"] = item["feedback"]
+                                    agg["do_review"] = True
+                                if item["memo_line"]:
+                                    agg["memo_lines"].append(item["memo_line"])
+
+                    for tid, agg in existing_by_tid.items():
+                        try:
+                            rev_dt = datetime.strptime(agg["session_date"], "%Y-%m-%d").date()
+                        except ValueError:
+                            rev_dt = datetime.now().date()
+                        t_info = tasks_by_id.get(tid)
+                        if not t_info:
+                            continue
+                        combined_ronsho_memo = "\n".join(agg["memo_lines"]).strip()
+                        merged = rb.merge_ronsho_memo(t_info.get("memo", ""), combined_ronsho_memo)
+                        if agg["do_review"]:
+                            nxt = update_task(
+                                tid,
+                                agg["feedback"],
+                                int(t_info["interval"]),
+                                float(t_info["ease_factor"]),
+                                reviewed_date=rev_dt,
+                                memo=merged,
+                            )
+                            summary_lines.append(
+                                f"🔄 メモ＋復習（1件に集約）: [{t_info['subject']}] {t_info['topic']}（{agg['feedback']} → 次回 {nxt}）"
+                            )
+                        else:
+                            update_task_memo(tid, merged)
+                            summary_lines.append(
+                                f"📝 メモ更新のみ: [{t_info['subject']}] {t_info['topic']}"
+                            )
+
+                    for item in new_items:
+                        if not item["new_topic"]:
+                            continue
                         try:
                             rev_dt = datetime.strptime(item["session_date"], "%Y-%m-%d").date()
                         except ValueError:
                             rev_dt = datetime.now().date()
-
-                        if item["mode"] == "📝 既存親タスクにメモ追記のみ" and item["task_id"] is not None:
-                            t_info = tasks_by_id.get(item["task_id"])
-                            if t_info:
-                                merged = rb.merge_ronsho_memo(t_info.get("memo", ""), item["memo_line"])
-                                update_task_memo(item["task_id"], merged)
-                                summary_lines.append(
-                                    f"📝 メモ更新: [{t_info['subject']}] {t_info['topic']} → {item['memo_line']}"
-                                )
-                        elif item["mode"] == "🔄 既存親タスクにメモ追記＋復習記録" and item["task_id"] is not None:
-                            t_info = tasks_by_id.get(item["task_id"])
-                            if t_info:
-                                merged = rb.merge_ronsho_memo(t_info.get("memo", ""), item["memo_line"])
-                                nxt = update_task(
-                                    item["task_id"],
-                                    item["feedback"],
-                                    int(t_info["interval"]),
-                                    float(t_info["ease_factor"]),
-                                    reviewed_date=rev_dt,
-                                    memo=merged,
-                                )
-                                summary_lines.append(
-                                    f"🔄 メモ＋復習: [{t_info['subject']}] {t_info['topic']}（{item['feedback']} → 次回 {nxt}）"
-                                )
-                        elif item["mode"] == "📌 親タスクを新規作成" and item["new_topic"]:
-                            _, nxt = add_and_review_task(
-                                item["new_subject"],
-                                item["new_topic"],
-                                item["feedback"],
-                                reviewed_date=rev_dt,
-                                memo=item["memo_line"],
-                            )
-                            summary_lines.append(
-                                f"📌 新規親タスク: [{item['new_subject']}] {item['new_topic']}（{item['feedback']} → 次回 {nxt}）"
-                            )
+                        _, nxt = add_and_review_task(
+                            item["new_subject"],
+                            item["new_topic"],
+                            item["feedback"],
+                            reviewed_date=rev_dt,
+                            memo=item["memo_line"],
+                        )
+                        summary_lines.append(
+                            f"📌 新規親タスク: [{item['new_subject']}] {item['new_topic']}（{item['feedback']} → 次回 {nxt}）"
+                        )
 
                     if active_inbox_entry is not None:
                         rb.archive_entry(active_inbox_entry, DB_PATH)
