@@ -1,0 +1,16 @@
+# Local databases & backups (never push private DB or secrets)
+*.db
+backups/
+ronsho_inbox/
+study_os.py
+
+# Secrets & local AI config
+.voice_config.json
+.streamlit/secrets.toml
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+venv/

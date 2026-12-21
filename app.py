@@ -608,6 +608,17 @@ def reset_task_ease(task_id, new_ease=2.3, new_memo=None):
     conn.close()
     invalidate_app_cache()
 
+def format_memo_markdown(memo_text, prefix="📝 前回のメモ"):
+    """Format multi-line memo text so line breaks render cleanly inside st.info / st.markdown."""
+    clean = str(memo_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not clean:
+        return ""
+    escaped_lines = [line.rstrip() for line in clean.split("\n")]
+    if len(escaped_lines) == 1:
+        return f"{prefix}: {escaped_lines[0]}" if prefix else escaped_lines[0]
+    body = "  \n".join(escaped_lines)
+    return f"**{prefix}**  \n{body}" if prefix else body
+
 def build_final_note_markdown(tasks_subset, leech_map, exam_date=None):
     today_str = datetime.now().strftime('%Y-%m-%d')
     lines = ["# 📓 弱点ファイナルノート", ""]
@@ -632,7 +643,13 @@ def build_final_note_markdown(tasks_subset, leech_map, exam_date=None):
             memo = str(t.get("memo") or "").strip()
             lines.append(f"- [ ] **[{imp}]{leech_tag} {t['topic']}**（Ease: {float(t['ease_factor']):.2f}）")
             if memo:
-                lines.append(f"  - 📝 {memo}")
+                memo_lines = [ln.rstrip() for ln in memo.replace("\r\n", "\n").split("\n") if ln.strip()]
+                if len(memo_lines) == 1:
+                    lines.append(f"  - 📝 {memo_lines[0]}")
+                elif memo_lines:
+                    lines.append(f"  - 📝 {memo_lines[0]}")
+                    for extra_ln in memo_lines[1:]:
+                        lines.append(f"    {extra_ln}")
         lines.append("")
     return "\n".join(lines)
 
@@ -663,7 +680,8 @@ def build_final_note_html(tasks_subset, leech_map, subject_colors, exam_date=Non
                 else ""
             )
             memo = str(t.get("memo") or "").strip()
-            memo_html = f'<div class="memo">📝 {html.escape(memo)}</div>' if memo else '<div class="memo empty">（メモ未記入）</div>'
+            memo_escaped = html.escape(memo).replace("\r\n", "\n").replace("\n", "<br>")
+            memo_html = f'<div class="memo">📝 {memo_escaped}</div>' if memo else '<div class="memo empty">（メモ未記入）</div>'
             cards.append(
                 f"""<div class="item">
                   <div class="item-head">
@@ -1382,16 +1400,17 @@ def task_detail_dialog(props):
     st.write(f"**ステータス:** {status_text}")
     st.write(f"**現在の定着度(Ease Factor):** {props['ease_factor']}")
     if existing_memo:
-        st.info(f"📝 前回の間違い・注意点メモ: {existing_memo}")
+        st.info(format_memo_markdown(existing_memo, "📝 前回の間違い・注意点メモ"))
 
     st.divider()
 
     st.write("▼ 復習を実行する（実施日と理解度を選択）")
     reviewed_date = st.date_input("実施日（つけ忘れ・日付変更時はこちらを変更）", value=datetime.now().date(), key=f"dlg_rev_date_{task_id}")
-    rev_memo = st.text_input(
-        "📝 ひとこと間違いメモ（次回復習時に表示されます）",
+    rev_memo = st.text_area(
+        "📝 間違い・注意点メモ（改行OK・次回復習時に表示されます）",
         value=existing_memo,
-        placeholder="例: 減損の兆候判定で2ステップ目を忘れた",
+        placeholder="例:\n・減損の兆候判定で2ステップ目を忘れた\n・割引前将来CFの見積期間に注意",
+        height=96,
         key=f"dlg_rev_memo_{task_id}",
     )
     r1_c1, r1_c2 = compact_columns(2, gap="small")
@@ -1429,7 +1448,7 @@ def task_detail_dialog(props):
         format_func=lambda x: IMPORTANCE_BADGES[x],
         key=f"dlg_imp_{task_id}",
     ) or cur_imp
-    new_memo = st.text_input("📝 ひとことメモ", value=existing_memo, key=f"dlg_memo_{task_id}")
+    new_memo = st.text_area("📝 間違い・注意点メモ（改行OK）", value=existing_memo, height=96, key=f"dlg_memo_{task_id}")
 
     current_date_obj = datetime.strptime(props["start_date"], '%Y-%m-%d').date()
     new_date = st.date_input("予定日の変更", value=current_date_obj, key=f"dlg_date_{task_id}")
@@ -2057,12 +2076,13 @@ with tab_today:
                             st.warning(f"🩸 沼タスク注意（{leech_info['reason']} ／ 直近: {leech_info['recent_trail']}）— テキスト確認やメモ見直しがおすすめです")
 
                         if cur_memo:
-                            st.info(f"📝 前回のメモ: {cur_memo}")
+                            st.info(format_memo_markdown(cur_memo, "📝 前回のメモ"))
 
-                        inline_memo = st.text_input(
-                            "📝 ひとこと間違いメモ（任意・次回表示）",
+                        inline_memo = st.text_area(
+                            "📝 間違い・注意点メモ（改行OK・次回表示）",
                             value=cur_memo,
-                            placeholder="ミスした箇所・次回の注意点をひとこと...",
+                            placeholder="ミスした箇所・次回の注意点をメモ（Enterで改行できます）...",
+                            height=88,
                             key=f"td_memo_{tid}",
                             label_visibility="collapsed",
                         )
@@ -2336,10 +2356,11 @@ with tab_voice:
                         if chosen_action in ("add", "add_and_review"):
                             m_col, imp_col = st.columns([3, 1])
                             with m_col:
-                                chosen_memo = st.text_input(
-                                    "📝 ひとこと間違いメモ（任意・次回復習時に表示）",
+                                chosen_memo = st.text_area(
+                                    "📝 間違い・注意点メモ（改行OK・次回復習時に表示）",
                                     value=default_memo,
-                                    placeholder="例: 計算手順の2つ目でミスしやすい",
+                                    placeholder="例:\n・計算手順の2つ目でミスしやすい",
+                                    height=84,
                                     key=f"v_memo_{ver}_{idx}",
                                 )
                             with imp_col:
@@ -2351,10 +2372,11 @@ with tab_voice:
                                     key=f"v_imp_{ver}_{idx}",
                                 )
                         else:
-                            chosen_memo = st.text_input(
-                                "📝 ひとこと間違いメモ（任意・次回復習時に表示）",
+                            chosen_memo = st.text_area(
+                                "📝 間違い・注意点メモ（改行OK・次回復習時に表示）",
                                 value=default_memo,
-                                placeholder="例: 計算手順の2つ目でミスしやすい",
+                                placeholder="例:\n・計算手順の2つ目でミスしやすい",
+                                height=84,
                                 key=f"v_memo_{ver}_{idx}",
                             )
 
@@ -2777,7 +2799,11 @@ with tab2:
                 single_topic = st.text_input("学習項目 (例: 第3回 模試の復習)")
                 single_date = st.date_input("実行予定日", value=datetime.now().date())
                 single_status = st.radio("現在の状態", ["🆕 新規着手", "🔄 すでに学習済み（復習として追加）"], horizontal=True)
-                single_memo = st.text_input("📝 ひとことメモ（任意・注意点など）", placeholder="例: 計算過程の符号ミスに注意")
+                single_memo = st.text_area(
+                    "📝 間違い・注意点メモ（任意・改行OK）",
+                    placeholder="例:\n・計算過程の符号ミスに注意\n・税効果の繰延税金資産を忘れない",
+                    height=96,
+                )
             
                 submitted = st.form_submit_button("登録する", type="primary", width="stretch")
                 if submitted and single_topic:
@@ -2937,7 +2963,7 @@ with tab_ronsho:
                                 )
                                 existing_parent_memo = str(tasks_by_id[target_tid].get("memo") or "").strip()
                                 if existing_parent_memo:
-                                    st.caption(f"現在の親タスクメモ: `{existing_parent_memo}`（既存のメモは残しつつ ronsho 箇所のみ最新化します）")
+                                    st.info(format_memo_markdown(existing_parent_memo, "現在の親タスクメモ（既存メモを残しつつ ronsho 箇所のみ最新化）"))
                             else:
                                 st.warning("既存タスクがないため「📌 親タスクを新規作成」を選んでください。")
                         else:
@@ -2957,9 +2983,10 @@ with tab_ronsho:
                                 key=f"rn_fb_{gkey}",
                             ) or "Hard"
 
-                        memo_line = st.text_input(
-                            "📝 親タスクへ追記するメモ（編集可）",
+                        memo_line = st.text_area(
+                            "📝 親タスクへ追記するメモ（編集・改行可）",
                             value=grp["suggested_memo"],
+                            height=84,
                             key=f"rn_memo_{gkey}",
                         )
 
@@ -3293,10 +3320,11 @@ with tab4:
 
                         lm1, lm2 = st.columns([3, 1], vertical_alignment="bottom")
                         with lm1:
-                            updated_lm = st.text_input(
-                                "突破ポイント・間違いメモ",
+                            updated_lm = st.text_area(
+                                "突破ポイント・間違いメモ（改行OK）",
                                 value=str(lt.get("memo") or ""),
-                                placeholder="なぜ間違えるか・次回の突破ヒントを書いておくと定着します",
+                                placeholder="なぜ間違えるか・次回の突破ヒントを箇条書きなどで残しておくと定着します",
+                                height=88,
                                 key=f"leech_memo_{ltid}",
                             )
                         with lm2:
@@ -3494,18 +3522,17 @@ with tab_notes:
                         with nc2:
                             st.caption(f"定着度 {float(t['ease_factor']):.2f} ・ 間隔 {int(t['interval'])}日{leech_tag}")
                         if cur_memo:
-                            st.info(f"📝 {cur_memo}")
+                            st.info(format_memo_markdown(cur_memo, "📝 メモ"))
                         else:
                             st.caption("（メモ未記入 — 苦手論点として収録中）")
 
                         with st.expander("メモ・重要度を編集", expanded=False):
-                            ec1, ec2, ec3 = st.columns([4, 1, 1], vertical_alignment="bottom")
-                            with ec1:
-                                ed_m = st.text_input("メモ", value=cur_memo, key=f"fn_m_{tid}")
+                            ed_m = st.text_area("メモ（改行OK）", value=cur_memo, height=110, key=f"fn_m_{tid}")
+                            ec2, ec3 = compact_columns([1, 1], vertical_alignment="bottom")
                             with ec2:
                                 ed_i = st.selectbox("重要度", IMPORTANCE_LEVELS, index=IMPORTANCE_LEVELS.index(str(t.get("importance") or "B")), key=f"fn_i_{tid}")
                             with ec3:
-                                if st.button("保存", key=f"fn_save_{tid}", width="stretch"):
+                                if st.button("保存", type="primary", key=f"fn_save_{tid}", width="stretch"):
                                     update_task_info(tid, t["subject"], t["topic"], str(t["next_review"])[:10], new_memo=ed_m, new_importance=ed_i)
                                     st.rerun()
 

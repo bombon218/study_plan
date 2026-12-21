@@ -248,20 +248,32 @@ def _build_ronsho_memo_line(session_date: str, group_records: list[dict[str, Any
 
 def merge_ronsho_memo(existing_memo: str, new_ronsho_line: str) -> str:
     """Merge a new 【ronsho ...】 line into a task's memo, replacing any previous 【ronsho ...】
-    entry while preserving all other user notes cleanly.
+    entry while preserving all other multi-line user notes cleanly.
     """
-    existing = str(existing_memo or "").strip()
-    new_line = str(new_ronsho_line or "").strip()
+    existing = str(existing_memo or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    new_line = str(new_ronsho_line or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not new_line:
         return existing
     if not existing:
         return new_line
 
-    # Remove any previous 【ronsho ...】 segment (keep dates like 12/10 intact)
-    parts = [p.strip() for p in re.split(r"\n|\s+/\s+|\s*／\s*|\s*\|\s*", existing) if p.strip()]
-    kept = [p for p in parts if not p.startswith("【ronsho")]
-    kept.append(new_line)
-    return " / ".join(kept)
+    kept_lines: list[str] = []
+    for raw_line in existing.split("\n"):
+        # Handle legacy single-line " / " joined memos cleanly without breaking user newlines
+        if " / 【ronsho" in raw_line or (raw_line.strip().startswith("【ronsho") and " / " in raw_line):
+            sub_parts = [p.strip() for p in re.split(r"\s+/\s+|\s*／\s*|\s*\|\s*", raw_line) if p.strip()]
+            for sp in sub_parts:
+                if not sp.startswith("【ronsho"):
+                    kept_lines.append(sp)
+        else:
+            if not raw_line.strip().startswith("【ronsho"):
+                kept_lines.append(raw_line.rstrip())
+
+    while kept_lines and not kept_lines[-1].strip():
+        kept_lines.pop()
+
+    kept_lines.append(new_line)
+    return "\n".join(kept_lines)
 
 
 def aggregate_session_by_topic(
